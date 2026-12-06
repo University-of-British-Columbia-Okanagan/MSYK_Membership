@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 83 suites, 1129 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 86 suites, 1150 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -95,6 +95,7 @@ tests/
 │   ├── profile.{details,volunteer}.test.ts  # details: document flags, never the PDFs
 │   ├── role-level.server.test.ts        # recomputeUserRoleLevel(): save and door-sync on change only
 │   ├── user.{payment-method,rolelevel,access-summary}.test.ts
+│   ├── user.admin-list.test.ts          # Admin Settings users table: no waiver or password, hasWaiver via SQL
 │   ├── workshop.{basic,cancellation,capacity,move,occurrence-status,registration}.test.ts
 │   └── workshop.view-users.test.ts      # the narrow View Users queries, no waiver or password
 ├── services/                    # app/services/
@@ -120,6 +121,7 @@ tests/
 │   ├── equipment-booking-rules.test.ts    # level 3 hours, closures, level 4 window
 │   ├── googleCalendar.event-time.test.ts  # RFC 3339 with the -06:00 offset
 │   ├── occurrences.test.ts
+│   ├── orientation-history.test.ts         # per-user orientation sessions, series collapsed, result labels
 │   ├── registration-restore.test.ts        # re-opening the document gates after a failed submit
 │   ├── role-level-rules.test.ts            # deriveRoleLevel() and what ROLE_LEVEL_USER_SELECT counts
 │   ├── session.register-minor.test.ts      # register() stores the guardian, notifies staff
@@ -144,6 +146,7 @@ tests/
 │       ├── addequipment.test.ts
 │       ├── addworkshop.test.ts
 │       ├── admindashboard.auth.test.ts       # no getAllRegistrations; still marks the admin's own registrations
+│       ├── adminuserwaiver.test.ts           # admin-only waiver PDF; /dashboard/admin/users redirect
 │       ├── equipmentbooking.rules.test.ts
 │       ├── equipments.auth.test.ts
 │       ├── memberships.plan-delete.test.ts   # confirmation first, in-use plans explained, non-admins refused
@@ -187,7 +190,7 @@ Three jobs run for the life of the server process, all started from `entry.serve
 
 Testing them means never waiting on real time:
 
-- **node-cron is mocked as a recorder.** `fixtures/user/setup.ts` and `fixtures/membership/setup.ts` replace `cron.schedule` with a mock that stores `{ expression, handler }`, so a spec asserts the expression and then calls the handler directly. Note the difference between the two fixtures: the membership recorder *invokes* the handler as it registers it (the spec awaits `job.execution`), while the user one does not (the spec calls `job.handler()` itself)
+- **node-cron is mocked as a recorder.** `fixtures/user/setup.ts` and `fixtures/membership/setup.ts` replace `cron.schedule` with a mock that stores `{ expression, handler }`, so a spec asserts the expression and then calls the handler directly. Note the difference between the two fixtures: the membership recorder *invokes* the handler as it registers it (the spec awaits `job.execution`), while the user one does not (the spec calls `job.handler()` itself). The user fixture also mocks `db.$queryRaw`, resolving to `[]`, because `getAllUsersWithVolunteerStatus()` asks it for the users holding a waiver
 - **`setInterval` uses fake timers.** The occurrence job takes no schedule argument, so the spec asserts `setInterval(fn, 1000)` and drives it with `jest.advanceTimersByTime`, counting `db.workshopOccurrence.findMany` calls as passes. `jest.clearAllTimers()` in `afterEach` stops the interval leaking into the next test
 - **Assert the schedule, not just the work.** A job whose handler is correct but whose expression was changed to `0 0 * * *` from `*/15 * * * * *` is still broken
 - **Failure behaviour differs on purpose, so test what each one actually does.** The role-level and membership jobs catch and log, because a throw would kill a job that has to survive until the next tick. `updateWorkshopOccurrenceStatuses()` rethrows
@@ -337,7 +340,7 @@ It charges the member's **active** membership. A member can also hold an `ending
 - **Setting `process.env.TZ` inside a jest worker proves nothing.** The worker's zone is fixed at start, so `business-time.test.ts` and `business-time-equipment.test.ts` run `helpers/business-time*-snapshot.ts` as child processes with a real `TZ` and compare the output. Do the same for any new test whose point is "same answer in every zone"
 - **The business-time guard fails on host-clock date calls in `app/`.** `utils/business-time.guard.test.ts` rejects `toLocale*String()`, `.getHours()`-style getters and setters, `new Date(y, m, d)` and the like. Use the helpers in `app/utils/business-time.ts`; a line that genuinely means the host clock ends with `// host-clock-ok: <reason>`
 - **A fixture that skips a module's side effects can still leak them.** The workshop fixture mocks `stripe-sync.server` because the real sync used to send live requests to the Stripe test account from every workshop suite, logging after the suite had finished. It also mocks `access-control-sync.server`, since a result change now recomputes the role level and would otherwise reach the real Brivo sync
-- **Payload tests assert what is absent.** `workshop.view-users`, `user.access-summary`, `profile.details`, `workshopdetails.payload` and `payment.cutoff` check that a `select` or loader result never carries a waiver, a password hash or another member's registrations. When you narrow a query, assert the field is gone, not only that the page still has what it needs
+- **Payload tests assert what is absent.** `workshop.view-users`, `user.access-summary`, `user.admin-list`, `profile.details`, `workshopdetails.payload` and `payment.cutoff` check that a `select` or loader result never carries a waiver, a password hash or another member's registrations. When you narrow a query, assert the field is gone, not only that the page still has what it needs
 - **`resetSessionMocks()` resets every `db` mock**, because `clearAllMocks` keeps implementations and a fake user row would otherwise leak between session tests
 
 ---

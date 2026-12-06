@@ -108,6 +108,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { logger } from "~/logging/logger";
+import type { OrientationHistoryEntry } from "~/utils/orientation-history";
 import { isGoogleConnected } from "~/utils/googleCalendar.server";
 import {
   getAllVolunteerHours,
@@ -130,7 +131,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { syncUserDoorAccess } from "~/services/access-control-sync.server";
 import { brivoClient } from "~/services/brivo.server";
-import { RefreshCw, FilterIcon } from "lucide-react";
+import { RefreshCw, FilterIcon, FileText } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -3002,6 +3003,77 @@ function StripeSyncSection() {
   );
 }
 
+const ORIENTATION_STATUS_LABEL: Record<OrientationHistoryEntry["status"], string> = {
+  passed: "Passed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  registered: "Registered",
+  pending: "Pending result",
+};
+
+function formatOrientationDates(entry: OrientationHistoryEntry) {
+  const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
+  const start = formatBusinessDate(entry.startDate, "en-CA", opts);
+  return entry.days > 1
+    ? `${start} to ${formatBusinessDate(entry.endDate, "en-CA", opts)}`
+    : start;
+}
+
+function AddedByAdminTag() {
+  return (
+    <span className="ml-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[0.65rem] font-medium text-indigo-700">
+      Added by admin
+    </span>
+  );
+}
+
+function OrientationHistoryCell({ history }: { history: OrientationHistoryEntry[] }) {
+  const passed = history.filter((e) => e.status === "passed");
+  return (
+    <div className="space-y-1 text-sm leading-snug">
+      {passed.length === 0 ? (
+        <span className="text-gray-400">None</span>
+      ) : (
+        passed.map((entry) => (
+          <div key={`${entry.workshopName}-${entry.startDate}`}>
+            <span className="font-medium">{entry.workshopName}</span>
+            <span className="text-gray-600">, {formatOrientationDates(entry)}</span>
+            {entry.addedByAdmin && <AddedByAdminTag />}
+          </div>
+        ))
+      )}
+      {history.length > 0 && (
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="py-1 text-xs font-medium text-indigo-600 hover:underline"
+            >
+              View all ({history.length})
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">
+              All orientation sessions
+            </p>
+            <ul className="max-h-72 space-y-2 overflow-y-auto text-sm leading-snug">
+              {history.map((entry) => (
+                <li key={`${entry.workshopName}-${entry.startDate}`}>
+                  <div className="font-medium">{entry.workshopName}</div>
+                  <div className="text-gray-600">
+                    {formatOrientationDates(entry)}, {ORIENTATION_STATUS_LABEL[entry.status]}
+                    {entry.addedByAdmin && <AddedByAdminTag />}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </PopoverContent>
+        </Popover>
+      )}
+    </div>
+  );
+}
+
 export default function AdminSettings() {
   const {
     settings,
@@ -3048,7 +3120,12 @@ export default function AdminSettings() {
       lastName: string;
       email: string;
       phone: string;
-      trainingCardUserNumber: string;
+      guardianName: string | null;
+      emergencyContactName: string;
+      emergencyContactPhone: string;
+      emergencyContactEmail: string;
+      hasWaiver: boolean;
+      orientationHistory: OrientationHistoryEntry[];
       roleLevel: number;
       allowLevel4: boolean;
       roleUser: { name: string };
@@ -4005,20 +4082,6 @@ export default function AdminSettings() {
       size: 120,
     },
     {
-      header: "Training Card User Number",
-      accessorKey: "trainingCardUserNumber",
-      cell: ({
-        row,
-      }: {
-        row: { getValue: (key: string) => string; original: UserRow };
-      }) => (
-        <div className="font-medium">
-          {row.getValue("trainingCardUserNumber")}
-        </div>
-      ),
-      size: 120,
-    },
-    {
       header: "Email",
       accessorKey: "email",
       size: 220,
@@ -4027,6 +4090,65 @@ export default function AdminSettings() {
       header: "Phone Number",
       accessorKey: "phone",
       size: 140,
+    },
+    {
+      // Shown for members aged 14 to 17. The staff notice email is the main route
+      // to this; the column is the front desk's fallback if that email is lost.
+      header: "Legal Guardian",
+      id: "guardianName",
+      accessorFn: (row) => row.guardianName ?? "",
+      cell: ({ row }: { row: { original: UserRow } }) =>
+        row.original.guardianName ? (
+          <span>{row.original.guardianName}</span>
+        ) : (
+          <span className="text-gray-400">-</span>
+        ),
+      size: 150,
+    },
+    {
+      header: "Emergency Contact Name",
+      accessorKey: "emergencyContactName",
+      size: 170,
+    },
+    {
+      header: "Emergency Contact Phone",
+      accessorKey: "emergencyContactPhone",
+      size: 160,
+    },
+    {
+      header: "Emergency Contact Email",
+      accessorKey: "emergencyContactEmail",
+      size: 220,
+    },
+    {
+      header: "Orientation History",
+      id: "orientationHistory",
+      accessorFn: (row) =>
+        row.orientationHistory.filter((e) => e.status === "passed").length,
+      cell: ({ row }: { row: { original: UserRow } }) => (
+        <OrientationHistoryCell history={row.original.orientationHistory} />
+      ),
+      size: 240,
+    },
+    {
+      header: "Waiver",
+      id: "waiver",
+      accessorFn: (row) => (row.hasWaiver ? 1 : 0),
+      cell: ({ row }: { row: { original: UserRow } }) =>
+        row.original.hasWaiver ? (
+          <a
+            href={`/dashboard/admin/users/${row.original.id}/waiver`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 py-1 text-indigo-600 hover:underline whitespace-nowrap"
+          >
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            View waiver
+          </a>
+        ) : (
+          <span className="text-gray-400 whitespace-nowrap">No waiver on file</span>
+        ),
+      size: 150,
     },
     {
       header: "Role Level",

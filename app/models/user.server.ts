@@ -3,6 +3,7 @@ import Stripe from "stripe";
 import cron from "node-cron";
 import { syncUserDoorAccess } from "~/services/access-control-sync.server";
 import { ROLE_LEVEL_USER_SELECT, deriveRoleLevel } from "~/utils/role-level-rules";
+import { buildOrientationHistory } from "~/utils/orientation-history";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: "2025-02-24.acacia",
@@ -22,14 +23,6 @@ export type PaymentMethodData = {
   isDefault: boolean;
   email?: string;
 };
-
-/**
- * Retrieves all users from the database
- * @returns Promise<User[]> - Array of all user records
- */
-export async function getAllUsers() {
-  return db.user.findMany();
-}
 
 /**
  * Updates a user's role level in the database
@@ -529,6 +522,21 @@ export async function getUserCurrentVolunteerStatus(userId: number) {
 }
 
 /**
+ * Users holding a real signed waiver, decided in the database from the start of
+ * the column so no encrypted PDF (hundreds of KB each) is ever loaded. The seed's
+ * placeholders are short strings containing "Placeholder", the same test the
+ * waiver download routes apply.
+ */
+export async function getUserIdsWithWaiver() {
+  const rows = await db.$queryRaw<Array<{ id: number }>>`
+    SELECT id FROM "User"
+    WHERE "waiverSignature" IS NOT NULL
+      AND "waiverSignature" <> ''
+      AND position('Placeholder' in left("waiverSignature", 64)) = 0`;
+  return new Set(rows.map((r) => Number(r.id)));
+}
+
+/**
  * Retrieves all users with their current volunteer status and history
  * @returns Promise<Array> - Array of users with computed volunteer status, volunteer start date, and complete volunteer history
  */
@@ -540,6 +548,10 @@ export async function getAllUsersWithVolunteerStatus() {
       lastName: true,
       email: true,
       phone: true,
+      guardianName: true,
+      emergencyContactName: true,
+      emergencyContactPhone: true,
+      emergencyContactEmail: true,
       roleLevel: true,
       allowLevel4: true,
       roleUserId: true,
@@ -569,15 +581,26 @@ export async function getAllUsersWithVolunteerStatus() {
           status: true,
         },
       },
+      userWorkshops: {
+        where: { workshop: { type: { equals: "orientation", mode: "insensitive" } } },
+        select: {
+          result: true,
+          workshop: { select: { id: true, name: true } },
+          occurrence: {
+            select: { id: true, startDate: true, endDate: true, connectId: true },
+          },
+        },
+      },
     },
     orderBy: {
       id: "asc",
     },
   });
+  const waiverUserIds = await getUserIdsWithWaiver();
 
   // Transform the data to include computed volunteer status
   return users.map((user) => {
-    const { volunteers, userMemberships, ...userWithoutRelations } = user;
+    const { volunteers, userMemberships, userWorkshops, ...userWithoutRelations } = user;
     const activeVolunteer = volunteers.find(
       (v) => v.volunteerEnd === null
     );
@@ -592,6 +615,8 @@ export async function getAllUsersWithVolunteerStatus() {
       volunteerSince: activeVolunteer?.volunteerStart || null,
       volunteerHistory: volunteers,
       hasRevocableMembership,
+      hasWaiver: waiverUserIds.has(user.id),
+      orientationHistory: buildOrientationHistory(userWorkshops),
     };
   });
 }
