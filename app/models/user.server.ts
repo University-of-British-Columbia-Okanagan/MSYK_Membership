@@ -548,6 +548,7 @@ export async function getAllUsersWithVolunteerStatus() {
       lastName: true,
       email: true,
       phone: true,
+      guardianName: true,
       emergencyContactName: true,
       emergencyContactPhone: true,
       emergencyContactEmail: true,

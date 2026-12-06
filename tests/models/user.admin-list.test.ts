@@ -42,6 +42,7 @@ describe("getAllUsersWithVolunteerStatus (Admin Settings → Users)", () => {
     const { select } = mockDb.user.findMany.mock.calls[0][0];
     expect(select).toEqual(
       expect.objectContaining({
+        guardianName: true,
         emergencyContactName: true,
         emergencyContactPhone: true,
         emergencyContactEmail: true,

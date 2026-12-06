@@ -3120,6 +3120,7 @@ export default function AdminSettings() {
       lastName: string;
       email: string;
       phone: string;
+      guardianName: string | null;
       emergencyContactName: string;
       emergencyContactPhone: string;
       emergencyContactEmail: string;
@@ -4089,6 +4090,20 @@ export default function AdminSettings() {
       header: "Phone Number",
       accessorKey: "phone",
       size: 140,
+    },
+    {
+      // Shown for members aged 14 to 17. The staff notice email is the main route
+      // to this; the column is the front desk's fallback if that email is lost.
+      header: "Legal Guardian",
+      id: "guardianName",
+      accessorFn: (row) => row.guardianName ?? "",
+      cell: ({ row }: { row: { original: UserRow } }) =>
+        row.original.guardianName ? (
+          <span>{row.original.guardianName}</span>
+        ) : (
+          <span className="text-gray-400">-</span>
+        ),
+      size: 150,
     },
     {
       header: "Emergency Contact Name",
