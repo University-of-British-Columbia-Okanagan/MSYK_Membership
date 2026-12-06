@@ -371,12 +371,12 @@ Note there is no separate "General", "Google Calendar", or "Brivo" tab — GST l
 - User sync status display and retry functionality
 - Integration status indicator (shows if Brivo credentials are configured)
 
-**All Users Page (`/dashboard/admin/users`):**
-- Columns are First Name, Last Name, Email, Phone Number, Legal Guardian, Training Card User Number, Role Level
-- **Legal Guardian** shows the name given at registration by a 14 to 17 year old, and a dash for everyone else. It is the fallback for the front desk waiver list if the notification email is lost
-
-**User Management Table (Admin Settings → User Settings tab):**
-- Lists all registered users with columns: First Name, Last Name, Training Card User Number, Email, Phone Number, Role Level, Admin Status, Membership, Door Access
+**User Management Table (Admin Settings → User Settings tab, `/dashboard/admin/settings?tab=users`):**
+- The old All Users page (`/dashboard/admin/users`) was removed; its URL redirects here. Its **Legal Guardian** column moved across: it shows the name given at registration by a 14 to 17 year old, and a dash for everyone else, as the front desk's fallback if the notification email is lost
+- Lists all registered users with columns: First Name, Last Name, Email, Phone Number, Legal Guardian, Emergency Contact Name, Emergency Contact Phone, Emergency Contact Email, Orientation History, Waiver, Role Level, Admin Status, Membership, Door Access
+- Rows come from `getAllUsersWithVolunteerStatus()`, which selects only the fields shown and never the waiver or password
+- **Orientation History**: the user's passed orientation sessions with their dates ("None" if there are none). **View all (n)** opens a popover listing every orientation session the user registered for, newest first, with its result: Passed, Failed, Cancelled, Registered (pending and not started yet) or Pending result (pending and already started). A multi-day series is one entry with a date range; cancelled days are ignored unless every day is cancelled, then any failed day fails it and all passed passes it. Built by `buildOrientationHistory()` in `app/utils/orientation-history.ts` (client-safe)
+- **Waiver**: **View waiver** opens the member's signed waiver PDF in a new tab via `/dashboard/admin/users/:userId/waiver`, or "No waiver on file" when there is none. Presence comes from `getUserIdsWithWaiver()`, which checks the start of `User.waiverSignature` in SQL so no PDF is loaded for the table. The viewer is admin only (403 otherwise), returns 404 for an unknown user or a missing or placeholder waiver and 500 if the waiver cannot be decrypted, is never cached (`Cache-Control: private, no-store`), and logs every view
 - **Admin Status filter**: show only Admins or non-admins
 - **Role Level filter**: filter to users at specific role level(s) (1, 2, 3, or 4); each option shows the live count of users at that level
 - **Membership filter**: filter by paid subscription status — three mutually exclusive categories:
@@ -994,7 +994,7 @@ Every implementation then follows **implement → test → verify end to end**. 
 1. Implement the feature
 2. Add test files under `tests/` and make them pass
 3. Verify end to end in a real browser via the Playwright MCP server
-4. `npm test` — the suite must stay fully green (**83 suites / 1129 tests**)
+4. `npm test` — the suite must stay fully green (**86 suites / 1150 tests**)
 5. `npm run typecheck`
 
 **Change to existing functionality** — assume this whenever an existing function, route, query, or schema field is edited, since the existing tests encode the old behaviour
@@ -1148,6 +1148,9 @@ The acceptance criteria are organized into three categories:
 | - | Membership Plan Deletion Guard | A plan nobody has held deletes; any membership (inactive included) or signed agreement blocks it with nothing deleted; members are counted once across both; the action checks confirmation first and explains the refusal | `tests/models/membership.plan-delete.test.ts`, `tests/routes/dashboard/memberships.plan-delete.test.ts` |
 | - | Google Calendar List | The calendar list route returns id and summary, an empty list when Google is not connected, and an explanation instead of an error when Google fails | `tests/routes/api/google-calendar.calendars.test.ts` |
 | - | Bounded Equipment Queries | `getAllEquipment()` counts slots in the database; `getEquipmentSlotsWithStatus()` loads only slots in the visible window from today's business midnight and reads the visibility setting once | `tests/models/equipment.basic.test.ts`, `tests/models/equipment.slots.test.ts` |
+| - | Admin Users Table | `getAllUsersWithVolunteerStatus()` selects emergency contacts and only orientation registrations, never the waiver or password, and adds `hasWaiver` and the grouped `orientationHistory`; `getUserIdsWithWaiver()` decides in SQL from the start of the column | `tests/models/user.admin-list.test.ts` |
+| - | Orientation History | One entry per session with a series collapsed to one; failed beats passed, cancelled only when every day is; pending is Registered before the start and Pending result after; newest first | `tests/utils/orientation-history.test.ts` |
+| - | Admin Waiver Viewer | Non-admins get 403 before any waiver is read; the PDF is served inline, uncached, with a safe filename and the view logged; no, empty or placeholder waiver, an unknown user and a non-numeric id get 404; a decryption failure gets 500; `/dashboard/admin/users` redirects to `?tab=users` | `tests/routes/dashboard/adminuserwaiver.test.ts` |
 | - | Background Job Startup | `entry.server.ts` starts all three jobs — membership billing, occurrence status, role level sync — and starts each exactly once per process; a repeat import hits the module cache instead of registering duplicate jobs | `tests/entry.server.test.ts` |
 
 ---
@@ -1650,6 +1653,7 @@ The following acceptance criteria should be manually tested by QA in the applica
 - `app/utils/membership-rules.ts`, `app/utils/registration-cutoff.ts` - Billing-cycle pricing, admin-permission gate, registration cutoff
 - `app/utils/role-level-rules.ts` - `deriveRoleLevel()` and `ROLE_LEVEL_USER_SELECT`, the one definition of how a role level is earned
 - `app/utils/workshop-sessions.ts` - Session grouping and default selection for the View Users page (client-safe)
+- `app/utils/orientation-history.ts` - `buildOrientationHistory()`, the per-user Orientation History in Admin Settings → User Settings (client-safe)
 - `app/utils/email.server.ts` - Email composition and sending
 - `app/utils/db.server.ts` - Database singleton instance
 - `app/utils/googleCalendar.server.ts` - Google Calendar OAuth and event management

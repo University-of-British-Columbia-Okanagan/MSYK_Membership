@@ -293,7 +293,8 @@ After login, users are redirected to role-appropriate dashboards:
 **Extended Dashboard Features:**
 
 **User Management:**
-- View all registered users in `/dashboard/admin/users`
+- View all registered users in Admin Settings → User Settings (`/dashboard/admin/settings?tab=users`). The old `/dashboard/admin/users` page is gone and its URL redirects there
+- The users table shows each member's phone number, emergency contact name, phone and email, **Orientation History** and **Waiver**. Orientation History lists passed orientation sessions with their dates, and **View all (n)** opens every attempt with its result (Passed, Failed, Cancelled, Registered or Pending result); a multi-day series is one entry. Waiver links to **View waiver**, which opens the signed PDF in a new tab, or reads "No waiver on file"
 - Modify user roles and permission levels (`allowLevel4` flag)
 - Track volunteer status across all users
 - Revoke or unrevoke membership access with custom messages
@@ -423,6 +424,7 @@ app/
 │   ├── business-time-equipment.ts # Equipment grid day/time keys on the business clock (client-safe)
 │   ├── equipment-booking-rules.ts # Level 3 hours, planned closures, level 4 window (shared by grid and server)
 │   ├── membership-rules.ts      # Billing-cycle pricing and the needAdminPermission gate
+│   ├── orientation-history.ts   # buildOrientationHistory() for the admin users table (client-safe)
 │   ├── registration-cutoff.ts   # isPastRegistrationCutoff()
 │   ├── role-level-rules.ts      # deriveRoleLevel() + ROLE_LEVEL_USER_SELECT, the one role level rule
 │   └── workshop-sessions.ts     # Groups occurrences into sessions for the View Users picker (client-safe)
@@ -849,7 +851,7 @@ See [docs/apidocs.brivo.com_.2025-11-25T01_49_47.688Z.md](./docs/apidocs.brivo.c
 
 - Use `include` to load relationships (avoid N+1 queries)
 - Use `select` when only specific fields are needed
-- **Never return a whole `User` row from a loader.** It carries the bcrypt hash and the encrypted waiver PDF (hundreds of KB each), and loader data is sent to the browser. `include: { user: true }` on registrations made the View Users page download about 50 MB in production. Select the fields the page shows, or use a narrow helper such as `getUserAccessSummary()`
+- **Never return a whole `User` row from a loader.** It carries the bcrypt hash and the encrypted waiver PDF (hundreds of KB each), and loader data is sent to the browser. `include: { user: true }` on registrations made the View Users page download about 50 MB in production. Select the fields the page shows, or use a narrow helper such as `getUserAccessSummary()`. When a page only needs to know a waiver exists, return a flag: the Admin Settings users table gets `hasWaiver` from `getUserIdsWithWaiver()`, which checks in SQL
 - Count in the database (`_count`, `groupBy`) rather than loading rows to count them
 - Transaction blocks for operations requiring atomicity
 - Generated types provide compile-time safety
@@ -986,7 +988,9 @@ All models are in `app/models/` (*.server.ts). Some API logic is also in `app/ro
 ### Core Model Functions
 
 #### User Management (`user.server.ts`)
-- `getAllUsers()`, `getUserById()`, `getAllUsersWithVolunteerStatus()`
+- `getUserById()`
+- `getAllUsersWithVolunteerStatus()`: the Admin Settings users table. A narrow `select` (never the waiver or password) that adds emergency contact fields, volunteer status, `hasRevocableMembership`, `hasWaiver`, and `orientationHistory` built by `buildOrientationHistory()` from the user's orientation registrations (workshop `type` `orientation`, case-insensitive)
+- `getUserIdsWithWaiver()`: the `Set` of user ids holding a real signed waiver, decided in SQL (`$queryRaw`) from the first 64 characters of `User.waiverSignature` so no encrypted PDF is loaded. A null, empty or `Placeholder` value does not count
 - `getUserAccessSummary(userId)`: only `id`, `roleLevel`, `allowLevel4`, `membershipStatus`, `membershipRevokedReason`, `membershipRevokedAt`; what `memberships.tsx` and `membershipdetails.tsx` use instead of `getUserById()`, which sent the password hash and waiver PDF to the browser
 - `updateUserRole()`, `updateUserAllowLevel()`
 - `makeUserAdmin()`, `removeUserAdmin()`, `countAdmins()`, `getRoleIdByName()`
@@ -1160,7 +1164,7 @@ A 14 to 17 year old is a normal Level 1 account with no functional restrictions,
 Four pieces make this work:
 
 - **`app/utils/age.ts`** owns the arithmetic: `calculateAge()`, `requiresGuardian()` (14 to 17), `isTooYoungToRegister()` (under 14). It is a plain `.ts`, not `.server.ts`, because the register form imports it to decide which notice to show while the user picks a birthday. It parses `YYYY-MM-DD` by component rather than through `new Date(string)`, which parses a bare date as UTC midnight and, read back with local getters, reports the previous day anywhere west of Greenwich. A birthday shifted a day earlier reads as already passed, so in Yellowknife a 13 year old was admitted the day before turning 14
-- **`User.guardianName`** (`String?`) stores the name. The register form only renders the field for 14 to 17, and the schema drops any stale value submitted outside that band, so an adult account can never carry one. Admins see it as a "Legal Guardian" column on `/dashboard/admin/users`
+- **`User.guardianName`** (`String?`) stores the name. The register form only renders the field for 14 to 17, and the schema drops any stale value submitted outside that band, so an adult account can never carry one. Admins see it as a "Legal Guardian" column in Admin Settings → User Settings
 - **`sendMinorRegistrationNotificationEmail()`** emails staff the registrant's name, age, email and guardian name so they can be added to the front desk list. The recipient comes from the `minor_notification_email` admin setting, defaulting to `info@makerspaceyk.com`, and is editable in Admin Settings under Miscellaneous. Like the welcome email it is best-effort: a Mailgun failure is logged, never surfaced to the registrant, and never fails the registration
 - **`app/utils/registration-restore.ts`** repairs the form after a rejected submit. A server error posts the whole page, wiping the component state that gates the two consent checkboxes and the signature pad behind "have you opened the PDF yet?". The boxes came back ticked but **disabled**, and a disabled control is never serialised into FormData, so the resubmit dropped `communityGuidelines` and `operationsPolicy` and the server rejected it for agreements the page was visibly showing as agreed. `documentViewsFromSavedValues()` re-derives those gates from the restored values, and `splitDateOfBirth()` in `age.ts` puts the birthday back into the three Month/Day/Year selects, which kept their own empty state before
 
@@ -1170,6 +1174,7 @@ Four pieces make this work:
 - User signatures overlaid using pdf-lib (PNG image embedded on page 2)
 - Final document encrypted with AES before storage using `WAIVER_ENCRYPTION_KEY`
 - Decryption happens on-demand for downloads via `/dashboard/profile/download-waiver`
+- Admins open any member's waiver from Admin Settings → User Settings → **View waiver**, served by `/dashboard/admin/users/:userId/waiver` (`routes/dashboard/adminuserwaiver.tsx`). It decrypts with `decryptWaiver()` and returns the PDF inline with `Cache-Control: private, no-store`, logging which admin viewed whose waiver. A non-admin gets 403; an unknown user, a non-numeric id, or a missing, empty or `Placeholder` waiver gets 404; a waiver that cannot be decrypted gets 500
 
 ### Membership Agreement Forms
 
@@ -1291,7 +1296,7 @@ Assume you are here whenever you edit an existing function, route, query, or sch
 
 **Most changes are the second kind.** When unsure, treat it as the second kind.
 
-The suite is currently **fully green — 83 suites, 1129 tests** — and every server module is covered. That baseline is what makes step 4 meaningful: a failure after your change is a regression you introduced, not background noise. Do not commit on a red suite without saying so explicitly.
+The suite is currently **fully green — 86 suites, 1150 tests** — and every server module is covered. That baseline is what makes step 4 meaningful: a failure after your change is a regression you introduced, not background noise. Do not commit on a red suite without saying so explicitly.
 
 Suites run in jest's `node` environment by default. A component test opts into a DOM by declaring `@jest-environment jest-fixed-jsdom` in a docblock at the top of the file, and must mock the route's `*.server.ts` import; see [tests/README.md](./tests/README.md#component-tests) for the three things that catch people out.
 
@@ -1427,7 +1432,8 @@ Suites run in jest's `node` environment by default. A component test opts into a
 | `/dashboard/logs` | `routes/dashboard/serverlogs.tsx` |
 | `/dashboard/accesslogs` | `routes/dashboard/accesslogs.tsx` |
 | `/dashboard/accessusage` | `routes/dashboard/accessusage.tsx` |
-| `/dashboard/admin/users` | `routes/dashboard/allusersregistered.tsx` |
+| `/dashboard/admin/users` | `routes/dashboard/adminusers.redirect.tsx` (redirects to `/dashboard/admin/settings?tab=users`) |
+| `/dashboard/admin/users/:userId/waiver` | `routes/dashboard/adminuserwaiver.tsx` (admin only, signed waiver PDF inline) |
 | `/dashboard/admin/workshop/users` | `routes/dashboard/alluserworkshop.tsx` |
 | `/dashboard/admin/workshop/:workshopId/users` | `routes/dashboard/userworkshop.tsx` — loader (`?occurrence=<id>` or `all`) + action; action handles `updateResults`, `passAll`, `adminCancelRegistration`, `moveRegistration` |
 | `/dashboard/allequipmentbooking` | `routes/dashboard/allequipmentbooking.tsx` |
