@@ -21,6 +21,7 @@ const createUserDbMock = () => ({
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   },
 });
 
