@@ -47,6 +47,7 @@ import {
   getAllWorkshopCancellations,
   updateWorkshopCancellationResolved,
   getWorkshopOccurrencesByConnectId,
+  getWorkshopOccurrencesByConnectIds,
 } from "~/models/workshop.server";
 import { getRoleUser } from "~/utils/session.server";
 import {
@@ -107,10 +108,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { logger } from "~/logging/logger";
-import {
-  listCalendars,
-  isGoogleConnected,
-} from "~/utils/googleCalendar.server";
+import { isGoogleConnected } from "~/utils/googleCalendar.server";
 import {
   getAllVolunteerHours,
   updateVolunteerHourStatus,
@@ -210,33 +208,25 @@ export async function loader({ request }: { request: Request }) {
     };
   });
 
-  const enhancedWorkshopCancellations = await Promise.all(
-    workshopCancellations.map(async (cancellation) => {
-      if (cancellation.workshopOccurrence.connectId) {
-        // This is a multi-day workshop, fetch all occurrences
-        const allOccurrences = await getWorkshopOccurrencesByConnectId(
-          cancellation.workshopId,
-          cancellation.workshopOccurrence.connectId
-        );
-        return {
-          ...cancellation,
-          allOccurrences,
-        };
-      }
-      return cancellation;
-    })
+  // Multi-day cancellations show every day of their series; fetched in one query.
+  const seriesOccurrences = await getWorkshopOccurrencesByConnectIds(
+    workshopCancellations
+      .filter((c) => c.workshopOccurrence.connectId)
+      .map((c) => ({
+        workshopId: c.workshopId,
+        connectId: c.workshopOccurrence.connectId as number,
+      }))
   );
+  const enhancedWorkshopCancellations = workshopCancellations.map((cancellation) => {
+    const connectId = cancellation.workshopOccurrence.connectId;
+    if (!connectId) return cancellation;
+    return {
+      ...cancellation,
+      allOccurrences:
+        seriesOccurrences.get(`${cancellation.workshopId}:${connectId}`) ?? [],
+    };
+  });
 
-  // Google Calendar config for integrations tab
-  let googleCalendars: Array<{ id: string; summary: string }> = [];
-  if (googleConnected) {
-    try {
-      const cals = await listCalendars();
-      googleCalendars = cals.map((c) => ({ id: c.id, summary: c.summary }));
-    } catch (e) {
-      logger.error(`Failed to list Google calendars: ${String(e)}`);
-    }
-  }
 
   allEquipments.push({
     id: 0,
@@ -298,7 +288,8 @@ export async function loader({ request }: { request: Request }) {
       connected: googleConnected,
       selectedCalendarId: googleCalendarId,
       timezone: googleTimezone,
-      calendars: googleCalendars,
+      // Loaded by the Integrations tab from /api/google-calendar/calendars.
+      calendars: [] as Array<{ id: string; summary: string }>,
     },
     brivo: {
       enabled: brivoEnabled,
@@ -3219,6 +3210,11 @@ export default function AdminSettings() {
     groups: Array<{ id: number; name: string }>;
   }>();
 
+  const googleCalendarsFetcher = useFetcher<{
+    calendars: Array<{ id: string; summary: string }>;
+    error?: string;
+  }>();
+
   const brivoProvisioningFetcher = useFetcher<{
     statuses: Record<string, boolean>;
   }>();
@@ -3259,6 +3255,17 @@ export default function AdminSettings() {
     brivoAccessGroupTouched,
     effectiveBrivoAccessGroupLevel4,
   ]);
+
+  const googleConnected = Boolean(
+    (useLoaderData() as { google?: { connected?: boolean } })?.google?.connected
+  );
+  useEffect(() => {
+    if (activeTab !== "integrations") return;
+    if (!googleConnected) return;
+    if (googleCalendarsFetcher.data) return;
+    if (googleCalendarsFetcher.state !== "idle") return;
+    googleCalendarsFetcher.load("/api/google-calendar/calendars");
+  }, [activeTab, googleConnected, googleCalendarsFetcher]);
 
   useEffect(() => {
     if (activeTab !== "integrations") return;
@@ -7947,23 +7954,38 @@ export default function AdminSettings() {
                                 <Label htmlFor="googleCalendarId">
                                   Select Calendar
                                 </Label>
-                                <select
-                                  id="googleCalendarId"
-                                  name="googleCalendarId"
-                                  defaultValue={
-                                    google?.selectedCalendarId || ""
-                                  }
-                                  className="border rounded px-3 py-2 w-full max-w-md"
-                                >
-                                  <option value="" disabled>
-                                    Choose a calendar
-                                  </option>
-                                  {google?.calendars?.map((c: any) => (
-                                    <option key={c.id} value={c.id}>
-                                      {c.summary} ({c.id})
-                                    </option>
-                                  ))}
-                                </select>
+                                {/* Rendered only once the list arrives: defaultValue applies on
+                                    mount, so an empty list would show (and save) no calendar. */}
+                                {!googleCalendarsFetcher.data ? (
+                                  <p className="text-sm text-gray-500">
+                                    Loading calendars from Google...
+                                  </p>
+                                ) : (
+                                  <>
+                                    <select
+                                      id="googleCalendarId"
+                                      name="googleCalendarId"
+                                      defaultValue={
+                                        google?.selectedCalendarId || ""
+                                      }
+                                      className="border rounded px-3 py-2 w-full max-w-md"
+                                    >
+                                      <option value="" disabled>
+                                        Choose a calendar
+                                      </option>
+                                      {googleCalendarsFetcher.data.calendars.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.summary} ({c.id})
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {googleCalendarsFetcher.data.error && (
+                                      <p className="text-sm text-red-600">
+                                        {googleCalendarsFetcher.data.error}
+                                      </p>
+                                    )}
+                                  </>
+                                )}
                                 <p className="text-xs text-gray-500">
                                   Ensure this calendar is public in Google
                                   Calendar settings to embed it on the website.

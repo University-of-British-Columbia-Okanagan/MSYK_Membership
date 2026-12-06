@@ -138,6 +138,10 @@ export default [
     "/api/google-calendar/disconnect",
     "routes/api/google-calendar.disconnect.tsx"
   ),
+  route(
+    "/api/google-calendar/calendars",
+    "routes/api/google-calendar.calendars.tsx"
+  ),
   route("/api/brivo/status", "routes/api/brivo.status.tsx"),
   route("/api/brivo/provisioning", "routes/api/brivo.provisioning.tsx"),
   route("/api/stripe-sync", "routes/api/stripe-sync.tsx"),
