@@ -107,7 +107,11 @@ export default [
     "/dashboard/admin/workshop/:workshopId/users",
     "routes/dashboard/userworkshop.tsx"
   ),
-  route("/dashboard/admin/users", "routes/dashboard/allusersregistered.tsx"),
+  route("/dashboard/admin/users", "routes/dashboard/adminusers.redirect.tsx"),
+  route(
+    "/dashboard/admin/users/:userId/waiver",
+    "routes/dashboard/adminuserwaiver.tsx"
+  ),
   route(
     "/dashboard/allequipmentbooking",
     "routes/dashboard/allequipmentbooking.tsx"
