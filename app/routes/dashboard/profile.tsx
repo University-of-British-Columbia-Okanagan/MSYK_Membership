@@ -1301,8 +1301,7 @@ export default function ProfilePage() {
                       </p>
                     </div>
                     <div>
-                      {user.waiverSignature &&
-                      !user.waiverSignature.includes("Placeholder") ? (
+                      {user.hasDownloadableWaiver ? (
                         <a
                           href="/dashboard/profile/download-waiver"
                           className="inline-flex items-center gap-2 bg-indigo-500 hover:bg-indigo-600 text-white px-4 py-2 rounded-lg transition-colors text-decoration-none"
@@ -1327,7 +1326,7 @@ export default function ProfilePage() {
                         .filter(
                           (form: any) =>
                             form.status !== "inactive" &&
-                            form.agreementSignature
+                            form.hasAgreement
                         )
                         .map((form: any, index: number) => (
                           <div

@@ -17,8 +17,10 @@ import { addBusinessDays } from "~/utils/business-time";
 
 export async function loader({ request }: { request: Request }) {
   const roleUser = await getRoleUser(request);
-  const workshops = await getWorkshops();
-  const pastVisibilityDays = await getPastWorkshopVisibility();
+  const [workshops, pastVisibilityDays] = await Promise.all([
+    getWorkshops(),
+    getPastWorkshopVisibility(),
+  ]);
 
   // First, attach a default isRegistered property (false) for every workshop.
   let workshopsWithRegistration = workshops.map((workshop) => ({
