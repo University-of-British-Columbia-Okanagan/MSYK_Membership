@@ -23,8 +23,10 @@ import {
   updateMultipleRegistrations,
 } from "~/models/workshop.server";
 import { db } from "~/utils/db.server";
+import { AddAttendeesDialog } from "~/components/ui/Dashboard/AddAttendeesDialog";
 import {
   ALL_SESSIONS,
+  canRecordAttendance,
   groupOccurrencesIntoSessions,
   resolveSelectedSession,
   type WorkshopSession,
@@ -82,6 +84,7 @@ interface Registration {
   status: string;
   date: string | Date;
   paymentIntentId?: string | null;
+  addedByAdminId?: number | null;
   user: { id: number; firstName: string; lastName: string; email: string };
   occurrence: {
     id: number;
@@ -662,6 +665,32 @@ export default function WorkshopUsers() {
     );
   };
 
+  const attendeesFetcher = useFetcher<{ success?: boolean; error?: string }>();
+  useEffect(() => {
+    if (attendeesFetcher.state === "idle" && attendeesFetcher.data?.error) {
+      setResultError(attendeesFetcher.data.error);
+    }
+  }, [attendeesFetcher.state, attendeesFetcher.data]);
+
+  const handleRemoveAdminAdded = (group: GroupedRegistration) => {
+    setResultError(null);
+    attendeesFetcher.submit(
+      {
+        intent: "remove",
+        workshopId: String(workshop.id),
+        registrationIds: JSON.stringify(group.registrations.map((r) => r.id)),
+      },
+      { method: "post", action: "/api/admin/attendees" }
+    );
+  };
+
+  const [addAttendeesOpen, setAddAttendeesOpen] = useState(false);
+  const currentSession =
+    selectedSession && selectedSession !== ALL_SESSIONS
+      ? sessions.find((s) => s.key === selectedSession) ?? null
+      : null;
+  const currentSessionRecordable = currentSession ? canRecordAttendance(currentSession) : false;
+
   const formatSessionLabel = (session: WorkshopSession) => {
     const when = session.isMultiDay
       ? `${formatBusinessDate(session.startDate)} to ${formatBusinessDate(session.endDate)}, ${session.occurrenceIds.length} days`
@@ -736,7 +765,7 @@ export default function WorkshopUsers() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 mb-6">
+          <div className="flex flex-wrap items-center gap-2 mb-6">
             <FiSearch className="text-gray-500" />
             <Input
               placeholder="Search by first/last name"
@@ -762,7 +791,36 @@ export default function WorkshopUsers() {
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
+            {currentSession && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddAttendeesOpen(true)}
+                disabled={!currentSessionRecordable}
+                className="whitespace-nowrap"
+              >
+                Add attendees
+              </Button>
+            )}
           </div>
+
+          {currentSession && !currentSessionRecordable && (
+            <p className="-mt-4 mb-6 text-sm leading-relaxed text-gray-500">
+              {currentSession.cancelled
+                ? "Attendance cannot be recorded on a cancelled session."
+                : "Attendance can be recorded from this session's last day onward."}
+            </p>
+          )}
+          {currentSession && (
+            <AddAttendeesDialog
+              open={addAttendeesOpen}
+              onOpenChange={setAddAttendeesOpen}
+              session={{
+                occurrenceId: Number(currentSession.key),
+                label: `${workshopName} on ${formatSessionLabel(currentSession).replace(/ \(.*\)$/, "")}`,
+              }}
+            />
+          )}
 
           {/* Filter / Sort Controls */}
           <div className="flex flex-wrap items-center gap-3 mb-6">
@@ -921,6 +979,9 @@ export default function WorkshopUsers() {
                     const firstReg = group.registrations[0];
                     const effectiveResult = getGroupEffectiveResult(group);
                     const isActive = effectiveResult !== "cancelled";
+                    // Only rows an admin recorded can be removed; anything a member
+                    // registered for goes through the normal cancellation and refund flow.
+                    const addedByAdmin = group.registrations.every((r) => r.addedByAdminId != null);
                     const canMove =
                       isActive &&
                       !group.isMultiDay &&
@@ -943,6 +1004,11 @@ export default function WorkshopUsers() {
                               </button>
                             )}
                             <span>{group.userFirstName}</span>
+                            {addedByAdmin && (
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[0.65rem] font-medium text-indigo-700 whitespace-nowrap">
+                                Added by admin
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-4 py-3">{group.userLastName}</td>
@@ -1065,6 +1131,15 @@ export default function WorkshopUsers() {
                                       Move to Different Date
                                     </DropdownMenuItem>
                                   )}
+                                  {addedByAdmin ? (
+                                  <ConfirmButton
+                                    confirmTitle="Remove attendance"
+                                    confirmDescription={`Remove ${group.userFirstName} ${group.userLastName} from this session? Use this only if they were added by mistake. No email is sent.`}
+                                    onConfirm={() => handleRemoveAdminAdded(group)}
+                                    buttonLabel="Remove (added by mistake)"
+                                    buttonClassName="w-full justify-start px-2 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 bg-transparent border-0 shadow-none font-normal rounded-sm h-auto"
+                                  />
+                                  ) : (
                                   <ConfirmButton
                                     confirmTitle="Cancel Registration"
                                     confirmDescription={
@@ -1076,6 +1151,7 @@ export default function WorkshopUsers() {
                                     buttonLabel="Cancel Registration"
                                     buttonClassName="w-full justify-start px-2 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 bg-transparent border-0 shadow-none font-normal rounded-sm h-auto"
                                   />
+                                  )}
                                 </>
                               ) : (
                                 <DropdownMenuItem disabled className="text-gray-400">

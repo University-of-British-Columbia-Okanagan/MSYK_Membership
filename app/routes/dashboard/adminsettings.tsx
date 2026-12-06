@@ -109,6 +109,7 @@ import {
 } from "@/components/ui/dialog";
 import { logger } from "~/logging/logger";
 import type { OrientationHistoryEntry } from "~/utils/orientation-history";
+import { AddAttendeesDialog } from "~/components/ui/Dashboard/AddAttendeesDialog";
 import { isGoogleConnected } from "~/utils/googleCalendar.server";
 import {
   getAllVolunteerHours,
@@ -3027,7 +3028,13 @@ function AddedByAdminTag() {
   );
 }
 
-function OrientationHistoryCell({ history }: { history: OrientationHistoryEntry[] }) {
+function OrientationHistoryCell({
+  history,
+  onRecord,
+}: {
+  history: OrientationHistoryEntry[];
+  onRecord: () => void;
+}) {
   const passed = history.filter((e) => e.status === "passed");
   return (
     <div className="space-y-1 text-sm leading-snug">
@@ -3070,6 +3077,13 @@ function OrientationHistoryCell({ history }: { history: OrientationHistoryEntry[
           </PopoverContent>
         </Popover>
       )}
+      <button
+        type="button"
+        onClick={onRecord}
+        className="block py-1 text-xs font-medium text-indigo-600 hover:underline"
+      >
+        Record a workshop
+      </button>
     </div>
   );
 }
@@ -4058,6 +4072,14 @@ export default function AdminSettings() {
     return Object.entries(counts).map(([value, count]) => ({ value, count }));
   }, [users]);
 
+  // One dialog for the page; the row only says whose attendance to record.
+  const [recordForUser, setRecordForUser] = useState<{
+    id: number;
+    firstName: string;
+    lastName: string;
+    email: string;
+  } | null>(null);
+
   // Define columns for the DataTable
   type UserRow = (typeof users)[number];
   const userColumns: ColumnDef<UserRow>[] = [
@@ -4126,7 +4148,10 @@ export default function AdminSettings() {
       accessorFn: (row) =>
         row.orientationHistory.filter((e) => e.status === "passed").length,
       cell: ({ row }: { row: { original: UserRow } }) => (
-        <OrientationHistoryCell history={row.original.orientationHistory} />
+        <OrientationHistoryCell
+          history={row.original.orientationHistory}
+          onRecord={() => setRecordForUser(row.original)}
+        />
       ),
       size: 240,
     },
@@ -5413,6 +5438,24 @@ export default function AdminSettings() {
                       </Popover>
                     </div>
 
+                    {recordForUser && (
+                      <AddAttendeesDialog
+                        open
+                        onOpenChange={(open) => !open && setRecordForUser(null)}
+                        user={{
+                          id: recordForUser.id,
+                          firstName: recordForUser.firstName,
+                          lastName: recordForUser.lastName,
+                          email: recordForUser.email,
+                        }}
+                        workshops={workshops.map((w: any) => ({
+                          id: w.id,
+                          name: w.name,
+                          type: w.type,
+                          occurrences: w.occurrences,
+                        }))}
+                      />
+                    )}
                     <DataTable
                       columns={userColumns}
                       data={filteredUsersForTable}
