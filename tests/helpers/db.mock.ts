@@ -34,9 +34,11 @@ export const createDbMock = () => ({
     userWorkshop: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
+      deleteMany: jest.fn(),
       count: jest.fn(),
     },
     userMembership: {
@@ -44,6 +46,7 @@ export const createDbMock = () => ({
     },
     user: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       update: jest.fn(),
     },
     adminSettings: {

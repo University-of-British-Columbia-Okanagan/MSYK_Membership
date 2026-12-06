@@ -585,6 +585,7 @@ export async function getAllUsersWithVolunteerStatus() {
         where: { workshop: { type: { equals: "orientation", mode: "insensitive" } } },
         select: {
           result: true,
+          addedByAdminId: true,
           workshop: { select: { id: true, name: true } },
           occurrence: {
             select: { id: true, startDate: true, endDate: true, connectId: true },

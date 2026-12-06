@@ -1955,6 +1955,7 @@ export async function getUserWorkshopRegistrationsByWorkshopId(
       result: true,
       date: true,
       paymentIntentId: true,
+      addedByAdminId: true,
       user: { select: { id: true, firstName: true, lastName: true, email: true } },
       occurrence: {
         select: { id: true, startDate: true, endDate: true, connectId: true },

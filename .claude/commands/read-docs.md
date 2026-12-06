@@ -35,7 +35,7 @@ Treat that heading index as a table of contents. When a task touches memberships
 
 - **`docs/implementations/*.md`** (except its `README.md`) — frozen point-in-time records of one past implementation. They are not maintained, so reading them builds a *false* picture of current behaviour. Open one only when investigating that feature's history.
 - **`docs/apidocs.brivo.com_*.md`** — a ~12,700-line vendor API snapshot. Read it on demand, when you actually work on the Brivo door access integration.
-- **The six largest route files** — `adminsettings.tsx` (~7.8k lines), `editworkshop.tsx` (~3.9k), `workshopdetails.tsx` (~2.5k), `addworkshop.tsx` (~2.3k), `profile.tsx` (~2.2k), `adminreports.tsx` (~1.7k). Their loaders and actions are worth reading when relevant; their JSX almost never is. Use `awk '/^export async function (loader|action)/,/^export default/'` to pull just the server logic.
+- **The six largest route files** — `adminsettings.tsx` (~8.8k lines), `editworkshop.tsx` (~3.9k), `workshopdetails.tsx` (~2.5k), `addworkshop.tsx` (~2.3k), `profile.tsx` (~2.2k), `adminreports.tsx` (~1.7k). Their loaders and actions are worth reading when relevant; their JSX almost never is. Use `awk '/^export async function (loader|action)/,/^export default/'` to pull just the server logic.
 
 ---
 
