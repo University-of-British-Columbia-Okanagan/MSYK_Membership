@@ -2,6 +2,8 @@
 // single-day occurrence is one session, a multi-day series (shared connectId) is
 // one session. Client-safe: no server imports.
 
+import { toBusinessDateInput } from "~/utils/business-time";
+
 export type SessionOccurrence = {
   id: number;
   startDate: Date | string;
@@ -115,4 +117,18 @@ export function resolveSelectedSession(
     if (match) return match.key;
   }
   return pickDefaultSession(sessions, now)?.key ?? null;
+}
+
+/**
+ * Whether an admin may record attendees as passed on this session: it is not
+ * cancelled and its last day falls today or earlier on the business calendar, so
+ * nobody is passed before attending every day. Same-day sessions qualify even
+ * before they start, so staff can record people the morning of.
+ */
+export function canRecordAttendance(
+  session: Pick<WorkshopSession, "cancelled" | "lastDayStart">,
+  now: Date = new Date()
+): boolean {
+  if (session.cancelled) return false;
+  return toBusinessDateInput(session.lastDayStart) <= toBusinessDateInput(now);
 }

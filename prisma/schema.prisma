@@ -272,6 +272,9 @@ model UserWorkshop {
   result           String   @default("passed")
   date             DateTime @default(now())
   paymentIntentId  String? // Stripe Payment Intent ID
+  // Set when an admin recorded this attendance without a registration (no payment).
+  // Plain id rather than a relation, so it survives the admin's account being removed.
+  addedByAdminId   Int?
 
   user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   workshop   Workshop           @relation(fields: [workshopId], references: [id], onDelete: Cascade)

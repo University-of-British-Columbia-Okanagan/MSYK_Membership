@@ -1,5 +1,6 @@
 import {
   ALL_SESSIONS,
+  canRecordAttendance,
   groupOccurrencesIntoSessions,
   pickDefaultSession,
   resolveSelectedSession,
@@ -146,5 +147,22 @@ describe("resolveSelectedSession", () => {
 
   it("returns null when the workshop has no sessions and nothing valid was asked for", () => {
     expect(resolveSelectedSession([], "5", NOW)).toBeNull();
+  });
+});
+
+describe("canRecordAttendance", () => {
+  const session = (lastDayStart: string, cancelled = false) => ({ lastDayStart, cancelled });
+
+  it("allows earlier days and today, even before today's session starts", () => {
+    expect(canRecordAttendance(session("2026-12-01T18:00:00Z"), NOW)).toBe(true);
+    expect(canRecordAttendance(session("2026-12-11T01:00:00Z"), NOW)).toBe(true); // 19:00 Dec 10 business
+  });
+
+  it("refuses a later business day", () => {
+    expect(canRecordAttendance(session("2026-12-11T06:00:00Z"), NOW)).toBe(false); // 00:00 Dec 11 business
+  });
+
+  it("refuses a cancelled session", () => {
+    expect(canRecordAttendance(session("2026-12-01T18:00:00Z", true), NOW)).toBe(false);
   });
 });
