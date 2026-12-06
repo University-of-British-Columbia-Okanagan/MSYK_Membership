@@ -806,7 +806,7 @@ export default function WorkshopUsers() {
 
           {currentSession && !currentSessionRecordable && (
             <p className="-mt-4 mb-6 text-sm leading-relaxed text-gray-500">
-              {currentSession.cancelled
+              {currentSession.anyDayCancelled
                 ? "Attendance cannot be recorded on a cancelled session."
                 : "Attendance can be recorded from this session's last day onward."}
             </p>

@@ -9,7 +9,7 @@ import {
   removeAdminAddedRegistrations,
 } from "~/models/admin-attendees.server";
 
-// Shared by the View Users page (Add attendees) and Admin Settings, Users (Add
+// Shared by the View Users page (Add attendees) and Admin Settings, Users (Record a
 // workshop): GET searches users, POST previews, adds or removes attendance.
 
 async function requireAdmin(request: Request) {

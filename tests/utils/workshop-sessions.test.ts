@@ -64,6 +64,15 @@ describe("groupOccurrencesIntoSessions", () => {
     expect(single.registeredCount).toBe(1);
   });
 
+  it("flags a series with any cancelled day, which cannot take attendance", () => {
+    const [series] = groupOccurrencesIntoSessions([
+      occ(11, "2026-12-02T18:00:00Z", { connectId: 7, status: "cancelled" }),
+      occ(12, "2026-12-03T18:00:00Z", { connectId: 7 }),
+    ]);
+    expect(series).toMatchObject({ cancelled: false, anyDayCancelled: true });
+    expect(canRecordAttendance(series, NOW)).toBe(false);
+  });
+
   it("marks a session cancelled only when every day is cancelled", () => {
     const sessions = groupOccurrencesIntoSessions([
       occ(1, "2026-12-01T18:00:00Z", { status: "cancelled" }),
@@ -151,7 +160,7 @@ describe("resolveSelectedSession", () => {
 });
 
 describe("canRecordAttendance", () => {
-  const session = (lastDayStart: string, cancelled = false) => ({ lastDayStart, cancelled });
+  const session = (lastDayStart: string, anyDayCancelled = false) => ({ lastDayStart, anyDayCancelled });
 
   it("allows earlier days and today, even before today's session starts", () => {
     expect(canRecordAttendance(session("2026-12-01T18:00:00Z"), NOW)).toBe(true);
