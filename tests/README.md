@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 86 suites, 1150 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 88 suites, 1185 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -86,6 +86,7 @@ tests/
 │   └── access-control.test.ts
 ├── models/                      # app/models/
 │   ├── access.card-log.test.ts      # access_card + accessLog
+│   ├── admin-attendees.test.ts      # admin-recorded attendance: eligible sessions, outcomes, warnings, remove
 │   ├── admin.settings.test.ts
 │   ├── equipment.{basic,booking,cancellation,checkout,settings,slots}.test.ts
 │   ├── issue.server.test.ts
@@ -126,7 +127,7 @@ tests/
 │   ├── role-level-rules.test.ts            # deriveRoleLevel() and what ROLE_LEVEL_USER_SELECT counts
 │   ├── session.register-minor.test.ts      # register() stores the guardian, notifies staff
 │   ├── session.server.test.ts
-│   └── workshop-sessions.test.ts           # session grouping, default pick, ?occurrence= resolution
+│   └── workshop-sessions.test.ts           # session grouping, default pick, ?occurrence= resolution, canRecordAttendance()
 ├── setup/                       # jest setup, no tests
 │   ├── dom-stubs.ts                 # ResizeObserver etc. that Radix needs; no-op under node
 │   ├── env.ts                       # blanks EMAIL_DEV_REDIRECT so a developer's .env cannot reroute test mail
@@ -137,6 +138,7 @@ tests/
 │   │   ├── logout.test.ts               # POST signs out everywhere, GET signs nobody out
 │   │   └── register.component.test.tsx  # (jsdom) the age gate, guardian field and post-error restore
 │   ├── api/
+│   │   ├── admin-attendees.test.ts             # admin only, user search, preview/add/remove, safe errors
 │   │   ├── google-calendar.calendars.test.ts   # calendar list, not connected, Google failure
 │   │   ├── payment-membership-changes.test.ts  # upgrade/downgrade/resubscribe act on your own membership
 │   │   ├── paymentprocess.test.ts
