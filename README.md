@@ -518,6 +518,7 @@ The workshop status job runs immediately on startup and then every 1 second, kee
 Before switching either job on in production, run `scripts/role-level-dry-run.ts`. It is read-only: it lists every user whose stored `roleLevel` differs from what `deriveRoleLevel()` gives (grouped by move, e.g. `1 -> 2`), how many would gain or lose Brivo door access as a result, and how many sessions are still `active` after they started. Add `--csv` for one line per changed user. From the production host:
 
 ```bash
+sudo docker compose exec web mkdir -p /app/scripts   # the image has no scripts/ folder
 sudo docker compose cp scripts/role-level-dry-run.ts web:/app/scripts/role-level-dry-run.ts
 sudo docker compose exec web npx tsx scripts/role-level-dry-run.ts
 ```

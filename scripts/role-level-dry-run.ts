@@ -13,6 +13,7 @@
  *
  * Nothing is written. Run it in the production container:
  *
+ *   sudo docker compose exec web mkdir -p /app/scripts
  *   sudo docker compose cp scripts/role-level-dry-run.ts web:/app/scripts/role-level-dry-run.ts
  *   sudo docker compose exec web npx tsx scripts/role-level-dry-run.ts
  *
