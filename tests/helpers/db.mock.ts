@@ -52,6 +52,7 @@ export const createDbMock = () => ({
     equipmentSlot: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
+      groupBy: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),

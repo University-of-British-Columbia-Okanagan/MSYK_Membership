@@ -8,7 +8,6 @@ import {
   getWorkshops,
   deleteWorkshop,
   duplicateWorkshop,
-  getAllRegistrations,
   updateRegistrationResult,
   getUserWorkshopRegistrations,
   updateMultipleRegistrations,
@@ -22,10 +21,6 @@ import { addBusinessDays } from "~/utils/business-time";
 
 export async function loader({ request }: { request: Request }) {
   const roleUser = await getRoleUser(request);
-  const workshops = await getWorkshops();
-  const registrations = await getAllRegistrations();
-  const pastVisibilityDays = await getPastWorkshopVisibility();
-
   if (!roleUser || roleUser.roleName.toLowerCase() !== "admin") {
     logger.warn(
       `[User: ${roleUser?.userId}] Not authorized to access admin dashboard`,
@@ -34,15 +29,18 @@ export async function loader({ request }: { request: Request }) {
     return redirect("/dashboard/user");
   }
 
+  const [workshops, pastVisibilityDays, adminRegistrations] = await Promise.all([
+    getWorkshops(),
+    getPastWorkshopVisibility(),
+    getUserWorkshopRegistrations(roleUser.userId),
+  ]);
+
   let workshopsWithRegistration = workshops.map((workshop) => ({
     ...workshop,
     isRegistered: false,
   }));
 
-  if (roleUser && roleUser.userId) {
-    const adminRegistrations = await getUserWorkshopRegistrations(
-      roleUser.userId
-    );
+  if (roleUser.userId) {
     const registeredOccurrenceIds = new Set(
       adminRegistrations.map((reg) => reg.occurrenceId)
     );
@@ -61,7 +59,6 @@ export async function loader({ request }: { request: Request }) {
   return {
     roleUser,
     workshops: workshopsWithRegistration,
-    registrations,
     pastVisibilityDays,
   };
 }

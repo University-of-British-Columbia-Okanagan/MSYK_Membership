@@ -586,10 +586,10 @@ export default function MembershipCard({
               <span>Edit</span>
             </button>
 
+            {/* type="button": as a submit button the form also posted on Cancel,
+                and the plan was deleted either way. */}
             <button
-              type="submit"
-              name="action"
-              value="delete"
+              type="button"
               className="bg-indigo-500 text-white px-4 py-2 rounded-md shadow hover:bg-indigo-600 transition flex items-center space-x-2"
               onClick={() => {
                 if (
@@ -602,7 +602,7 @@ export default function MembershipCard({
                     {
                       planId: String(planId),
                       action: "delete",
-                      confirmation: "confirmed",
+                      confirmationDelete: "confirmed",
                     },
                     { method: "post" }
                   );
@@ -613,6 +613,11 @@ export default function MembershipCard({
               <span>Delete</span>
             </button>
           </div>
+          {(fetcher.data as { error?: string } | undefined)?.error && (
+            <p role="alert" className="mt-3 text-sm text-red-600">
+              {(fetcher.data as { error: string }).error}
+            </p>
+          )}
         </fetcher.Form>
       )}
     </div>

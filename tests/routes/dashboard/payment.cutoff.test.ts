@@ -202,6 +202,30 @@ describe("payment loader — registration cutoff", () => {
     });
   });
 
+  // getWorkshopById carries every occurrence with every member's registration,
+  // payment ids included; the page needs only the workshop's own fields.
+  it.each(URL_SHAPES)(
+    "$name: sends the workshop without its occurrences or registrations",
+    async ({ params, isMultiDay }) => {
+      primeMocks(180, isMultiDay);
+      mockGetWorkshopById.mockResolvedValue({
+        id: 1,
+        name: "Laser Cutting Basics",
+        price: 30,
+        registrationCutoff: REGISTRATION_CUTOFF_MINUTES,
+        occurrences: [{ id: 10, userWorkshops: [{ userId: 99, paymentIntentId: "pi_other" }] }],
+      });
+
+      const result = (await runLoader(params)) as any;
+
+      expect(result.workshop).toEqual(
+        expect.objectContaining({ id: 1, name: "Laser Cutting Basics", price: 30 })
+      );
+      expect(result.workshop).not.toHaveProperty("occurrences");
+      expect(JSON.stringify(result)).not.toContain("pi_other");
+    }
+  );
+
   it("treats a zero or missing cutoff as no restriction", async () => {
     primeMocks(1, false);
     mockGetWorkshopById.mockResolvedValue({

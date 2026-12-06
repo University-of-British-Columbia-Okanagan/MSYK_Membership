@@ -2,6 +2,7 @@ import { db } from "../utils/db.server";
 import Stripe from "stripe";
 import cron from "node-cron";
 import { syncUserDoorAccess } from "~/services/access-control-sync.server";
+import { ROLE_LEVEL_USER_SELECT, deriveRoleLevel } from "~/utils/role-level-rules";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: "2025-02-24.acacia",
@@ -74,6 +75,25 @@ export async function updateUserAllowLevel(userId: number, allow: boolean) {
 export async function getUserById(userId: number) {
   return db.user.findUnique({
     where: { id: userId },
+  });
+}
+
+/**
+ * The level and revocation fields the membership pages read. Unlike
+ * getUserById it leaves out the password hash and the waiver PDF, so it is
+ * safe to return from a loader.
+ */
+export async function getUserAccessSummary(userId: number) {
+  return db.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      roleLevel: true,
+      allowLevel4: true,
+      membershipStatus: true,
+      membershipRevokedReason: true,
+      membershipRevokedAt: true,
+    },
   });
 }
 
@@ -659,53 +679,11 @@ export function startRoleLevelSyncCron() {
   cron.schedule("*/15 * * * * *", async () => {
     try {
       const users = await db.user.findMany({
-        select: {
-          id: true,
-          roleLevel: true,
-          allowLevel4: true,
-          userWorkshops: {
-            where: {
-              result: { equals: "passed", mode: "insensitive" },
-              workshop: { type: { equals: "orientation", mode: "insensitive" } },
-            },
-            select: { id: true },
-          },
-          userMemberships: {
-            where: {
-              status: { in: ["active", "ending", "cancelled"] },
-            },
-            select: {
-              membershipPlan: {
-                select: { needAdminPermission: true },
-              },
-            },
-          },
-        },
+        select: ROLE_LEVEL_USER_SELECT,
       });
 
       for (const user of users) {
-        const hasCompletedOrientation = user.userWorkshops.length > 0;
-        const activeMemberships = user.userMemberships;
-        const hasActiveMembership = activeMemberships.length > 0;
-        const hasAdminPermissionPlan = activeMemberships.some(
-          (m) => m.membershipPlan.needAdminPermission,
-        );
-
-        let correctLevel: number;
-        if (
-          hasCompletedOrientation &&
-          hasActiveMembership &&
-          hasAdminPermissionPlan &&
-          user.allowLevel4
-        ) {
-          correctLevel = 4;
-        } else if (hasCompletedOrientation && hasActiveMembership) {
-          correctLevel = 3;
-        } else if (hasCompletedOrientation) {
-          correctLevel = 2;
-        } else {
-          correctLevel = 1;
-        }
+        const correctLevel = deriveRoleLevel(user);
 
         if (correctLevel !== user.roleLevel) {
           await db.user.update({

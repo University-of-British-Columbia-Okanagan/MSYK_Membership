@@ -199,6 +199,8 @@ model WorkshopOccurrence {
   workshopCancellations WorkshopCancelledRegistration[]
 
   @@unique([workshopId, id], name: "workshopOccurrence_workshop_id")
+  @@index([workshopId, startDate])
+  @@index([status])
 }
 
 model Equipment {
@@ -234,6 +236,9 @@ model EquipmentSlot {
   workshopOccurrence   WorkshopOccurrence? @relation(fields: [workshopOccurrenceId], references: [id], onDelete: Cascade)
 
   bookings EquipmentBooking[] @relation("EquipmentSlotToBooking")
+
+  @@index([equipmentId, startTime])
+  @@index([workshopOccurrenceId])
 }
 
 model EquipmentBooking {
@@ -253,6 +258,9 @@ model EquipmentBooking {
 
   // Removed unique constraint to allow cancelled bookings + new bookings for same slot
   // @@unique([slotId]) // Prevents double booking of slots
+  @@index([slotId])
+  @@index([userId])
+  @@index([equipmentId])
 }
 
 model UserWorkshop {
@@ -272,6 +280,8 @@ model UserWorkshop {
   priceVariation WorkshopPriceVariation? @relation("UserWorkshopPriceVariation", fields: [priceVariationId], references: [id], onDelete: SetNull)
 
   @@unique([userId, occurrenceId]) // Prevents duplicate registrations for the same occurrence
+  @@index([workshopId])
+  @@index([occurrenceId])
 }
 
 model WorkshopPriceVariation {
@@ -385,6 +395,9 @@ model UserMembership {
   membershipPlan MembershipPlan @relation(fields: [membershipPlanId], references: [id], onDelete: Cascade)
 
   membershipForms UserMembershipForm[]
+
+  @@index([userId])
+  @@index([membershipPlanId])
 }
 
 model UserMembershipForm {

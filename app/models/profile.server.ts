@@ -15,11 +15,13 @@ export type UserProfileData = {
   nextBillingDate: string | null;
   autoRenew: boolean | null;
   cardLast4: string;
-  waiverSignature: string | null;
+  // Flags, not the documents: the encrypted PDFs are hundreds of KB each and the
+  // page only needs to know whether to offer a download.
+  hasDownloadableWaiver: boolean;
   has247Vetting: boolean;
   userMembershipForms?: Array<{
     id: number;
-    agreementSignature: string | null;
+    hasAgreement: boolean;
     status: string;
     membershipPlan: {
       id: number;
@@ -157,8 +159,11 @@ export async function getProfileDetails(request: Request) {
     nextBillingDate: displayNextBillingDate,
     autoRenew: displayAutoRenew,
     cardLast4: payment?.cardLast4 ?? "N/A",
-    waiverSignature: user.waiverSignature,
-    userMembershipForms: user.userMembershipForms,
+    hasDownloadableWaiver:
+      !!user.waiverSignature && !user.waiverSignature.includes("Placeholder"),
+    userMembershipForms: user.userMembershipForms.map(
+      ({ agreementSignature, ...form }) => ({ ...form, hasAgreement: !!agreementSignature })
+    ),
     has247Vetting: Boolean(user.allowLevel4),
   };
 }

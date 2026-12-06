@@ -43,7 +43,7 @@ import {
   invalidateExistingMembershipForms,
   getUserActiveOrCancelledMemberships,
 } from "~/models/membership.server";
-import { getSavedPaymentMethod, getUserById } from "~/models/user.server";
+import { getSavedPaymentMethod, getUserAccessSummary } from "~/models/user.server";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import AppSidebar from "~/components/ui/Dashboard/AppSidebar";
 import AdminAppSidebar from "~/components/ui/Dashboard/AdminAppSidebar";
@@ -78,7 +78,7 @@ export async function loader({
   }
 
   const userActiveMembership = await getUserActiveMembership(user.id);
-  const userRecord = await getUserById(user.id);
+  const userRecord = await getUserAccessSummary(user.id);
   const savedPaymentMethod = await getSavedPaymentMethod(user.id);
   const hasPaymentMethod =
     !!savedPaymentMethod?.stripeCustomerId &&
@@ -156,7 +156,7 @@ export async function action({
   const user = await getUser(request);
   if (!user) throw redirect("/login");
 
-  const userRecord = await getUserById(user.id);
+  const userRecord = await getUserAccessSummary(user.id);
   if (userRecord?.membershipStatus === "revoked") {
     throw new Response("Membership access revoked", { status: 403 });
   }

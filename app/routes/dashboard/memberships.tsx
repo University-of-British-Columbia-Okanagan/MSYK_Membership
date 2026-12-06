@@ -5,6 +5,7 @@ import MembershipCard from "~/components/ui/Dashboard/MembershipCard";
 import {
   getMembershipPlans,
   deleteMembershipPlan,
+  MembershipPlanInUseError,
   getUserMemberships,
   cancelMembership,
   getMembershipPlanById,
@@ -16,7 +17,7 @@ import {
 } from "~/utils/email.server";
 import { getRoleUser } from "~/utils/session.server";
 import { Link, redirect, useLoaderData } from "react-router";
-import { getUserById } from "~/models/user.server";
+import { getUserAccessSummary } from "~/models/user.server";
 import { PlusCircle, Ban } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { logger } from "~/logging/logger";
@@ -81,7 +82,7 @@ export async function loader({ request }: { request: Request }) {
     });
 
     // Fetch the full user record...
-    userRecord = await getUserById(roleUser.userId);
+    userRecord = await getUserAccessSummary(roleUser.userId);
   }
 
   const hasCancelledSubscription = userMemberships.some(
@@ -191,22 +192,31 @@ export async function action({ request }: { request: Request }) {
       if (!roleUser || roleUser.roleName.toLowerCase() !== "admin") {
         throw new Response("Not Authorized", { status: 419 });
       }
-      const result = await deleteMembershipPlan(Number(planId));
+      // Checked before anything is deleted; it used to be checked after.
       if (confirmationDelete !== "confirmed") {
         logger.warn(
           `Deletion of membership plan was not confirmed. Plan id ${planId}`,
           { url: request.url }
         );
-        return null;
+        return { error: "Deletion was not confirmed." };
       }
 
+      const result = await deleteMembershipPlan(Number(planId));
       if (result) {
         return redirect("/dashboard/memberships");
       }
     } catch (error) {
+      if (error instanceof Response) throw error;
+      if (error instanceof MembershipPlanInUseError) {
+        logger.warn(`Refused to delete membership plan ${planId}: ${error.message}`, {
+          url: request.url,
+        });
+        return { error: error.message };
+      }
       logger.error(`Error deleting membership plan: ${error}`, {
         url: request.url,
       });
+      return { error: "Failed to delete membership plan." };
     }
   }
 
