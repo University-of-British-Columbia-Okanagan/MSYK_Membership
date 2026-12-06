@@ -15,6 +15,7 @@ jest.mock("~/models/equipment.server");
 jest.mock("~/models/admin.server");
 jest.mock('~/logging/logger', () => ({
   logger: {
+    debug: jest.fn(),
     info: jest.fn(),
     error: jest.fn(),
     warn: jest.fn(),

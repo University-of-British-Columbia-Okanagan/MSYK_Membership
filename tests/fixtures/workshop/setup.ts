@@ -5,6 +5,10 @@ jest.mock("~/utils/db.server", () => createDbMock());
 jest.mock("~/utils/session.server");
 jest.mock("~/models/equipment.server");
 jest.mock("~/utils/googleCalendar.server");
+// Role level recomputes sync Brivo door access; never reach the real service from a unit test.
+jest.mock("~/services/access-control-sync.server", () => ({
+  syncUserDoorAccess: jest.fn().mockResolvedValue(undefined),
+}));
 // Without this the real sync ran and sent live requests to the Stripe test account
 // from every workshop suite, logging after the suite had finished.
 jest.mock("~/services/stripe-sync.server", () => ({
