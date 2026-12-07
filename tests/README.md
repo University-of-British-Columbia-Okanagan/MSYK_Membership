@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 88 suites, 1185 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 88 suites, 1191 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -157,7 +157,7 @@ tests/
 │       ├── paymentsuccess.discount.test.ts
 │       ├── paymentsuccess.verify.test.ts
 │       ├── profile.volunteer-hours.test.ts
-│       ├── userworkshop.test.ts              # View Users: session picker and the results action
+│       ├── userworkshop.test.ts              # View Users: session picker, results, and cancel/move feedback
 │       ├── workshopdetails.payload.test.ts   # no other members' registrations on the public page
 │       └── workshopofferagain.auth.test.ts
 ├── fixtures/                    # per-domain mock setup + sample data
