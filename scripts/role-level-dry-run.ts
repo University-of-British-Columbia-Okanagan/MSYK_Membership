@@ -1,8 +1,8 @@
 /**
  * scripts/role-level-dry-run.ts
  *
- * READ-ONLY. Reports what the two background jobs production is not running
- * would change on their first pass, so they can be switched on knowingly:
+ * READ-ONLY health check. Reports what the two correcting background jobs
+ * would still change, which on a healthy server is nothing:
  *
  *   1. startRoleLevelSyncCron(): every user whose stored roleLevel differs from
  *      the level the shared rule derives, and whether that flips their 24/7
