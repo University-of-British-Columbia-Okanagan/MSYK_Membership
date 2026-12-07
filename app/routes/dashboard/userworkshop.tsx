@@ -5,6 +5,7 @@ import {
   useParams,
   useSearchParams,
   useFetcher,
+  Link,
 } from "react-router";
 import { getRoleUser } from "~/utils/session.server";
 import {
@@ -715,7 +716,7 @@ export default function WorkshopUsers() {
           </div>
 
           {/* Back to Workshop Button */}
-          <div className="mb-6">
+          <div className="mb-6 flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               onClick={() =>
@@ -725,6 +726,9 @@ export default function WorkshopUsers() {
             >
               <ArrowLeft className="h-4 w-4" />
               Back to Workshop
+            </Button>
+            <Button asChild variant="outline" className="text-gray-600 hover:text-gray-800">
+              <Link to="/dashboard/admin/workshop/users">View all registrations</Link>
             </Button>
           </div>
 
