@@ -207,7 +207,7 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - **Sort**: last name (A–Z), first name (A–Z), registration date, or occurrence date(s); direction toggleable
 - Multi-day workshops group all days per user into one expandable row; per-day results shown on expand; all filters operate on the group's effective result (e.g. a user is "passed" only when all days pass)
 - Works identically for orientation and regular workshop types, single-day and multi-day, with or without price variations
-- **Cancel Registration** (kebab menu ⋮ per row): admin can cancel any individual user's registration regardless of result state (pending/passed/failed); multi-day cancels all sessions together; sends `sendAdminWorkshopCancellationEmail` to the user; creates `WorkshopCancelledRegistration` record with `cancelledByAdmin: true` (always shows as refund-eligible in Cancelled Events)
+- **Cancel Registration** (kebab menu ⋮ per row): admin can cancel any individual user's registration regardless of result state (pending/passed/failed); multi-day cancels all sessions together; sends `sendAdminWorkshopCancellationEmail` to the user; creates `WorkshopCancelledRegistration` record with `cancelledByAdmin: true` (always shows as refund-eligible in Cancelled Events). Cancel and Move submit through a `useFetcher`, so a refusal reaches the page: Cancel shows a red banner (an already cancelled registration says so, and the list refreshes), Move keeps its dialog open with the server's reason. A success shows a green confirmation ("Registration cancelled. A cancellation email was sent to the member." or "Moved to <date>. The member was emailed.")
 - **Add attendees**: records people who attended the selected session without registering (see Workflow 10B). Shown only when one session is selected, not under All sessions; disabled with a hint ("Attendance can be recorded from this session's last day onward." or "Attendance cannot be recorded on a cancelled session.") until the session qualifies
 - **Added by admin** tag: shown next to the first name of a row an admin recorded. Its kebab menu offers **Remove (added by mistake)** instead of Cancel Registration, which deletes the rows without an email or a `WorkshopCancelledRegistration` record
 - **Move Registration** (`actionType: "moveRegistration"` → `moveUserWorkshopRegistration()`): admin moves a user from one occurrence of the workshop to another. Rejected unless the target occurrence belongs to the same workshop, has status `active`, is single-day (`connectId` is null), is not already actively booked by that user, and has remaining capacity — including capacity on the price variation the user originally chose. The registration retains its price variation, and `sendAdminWorkshopMoveEmail` notifies the user of the old and new dates
@@ -1010,7 +1010,7 @@ Every implementation then follows **implement → test → verify end to end**. 
 1. Implement the feature
 2. Add test files under `tests/` and make them pass
 3. Verify end to end in a real browser via the Playwright MCP server
-4. `npm test` — the suite must stay fully green (**88 suites / 1185 tests**)
+4. `npm test` — the suite must stay fully green (**88 suites / 1191 tests**)
 5. `npm run typecheck`
 
 **Change to existing functionality** — assume this whenever an existing function, route, query, or schema field is edited, since the existing tests encode the old behaviour

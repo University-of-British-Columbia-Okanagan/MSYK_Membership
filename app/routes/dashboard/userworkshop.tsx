@@ -3,7 +3,6 @@ import {
   useLoaderData,
   redirect,
   useParams,
-  useRevalidator,
   useSearchParams,
   useFetcher,
 } from "react-router";
@@ -315,7 +314,15 @@ export async function action({
       return { success: true, cancelled: true };
     } catch (error) {
       logger.error(`Error admin-cancelling registration: ${error}`, { url: request.url });
-      return { error: "Failed to cancel registration" };
+      // Both cancel functions refuse when nothing active is left, e.g. it was
+      // already cancelled in another tab.
+      const alreadyCancelled =
+        error instanceof Error && error.message.startsWith("No active registration");
+      return {
+        error: alreadyCancelled
+          ? "This registration was already cancelled. The list now shows the latest state."
+          : "Failed to cancel registration",
+      };
     }
   }
 
@@ -363,7 +370,7 @@ export async function action({
         `Admin ${roleUser.userId} moved user ${targetUserId} from occurrence ${fromOccurrenceId} to ${toOccurrenceId} in workshop ${workshopId}`,
         { url: request.url }
       );
-      return { success: true, moved: true };
+      return { success: true, moved: true, toStartDate: toOccurrence.startDate };
     } catch (error) {
       logger.error(`Error moving registration: ${error}`, { url: request.url });
       const message = error instanceof Error ? error.message : "Failed to move registration";
@@ -385,7 +392,6 @@ export default function WorkshopUsers() {
     activeOccurrenceIdsByUser,
   } = useLoaderData<LoaderData>();
   const { workshopId } = useParams();
-  const { revalidate } = useRevalidator();
   const [, setSearchParams] = useSearchParams();
 
   const isAdmin =
@@ -407,7 +413,6 @@ export default function WorkshopUsers() {
   const [moveGroup, setMoveGroup] = useState<GroupedRegistration | null>(null);
   const [moveTargetId, setMoveTargetId] = useState<string>("");
   const [moveError, setMoveError] = useState<string | null>(null);
-  const [moveLoading, setMoveLoading] = useState(false);
 
   const workshopName = workshop?.name ?? "This Workshop";
   const workshopType = workshop?.type ?? "";
@@ -546,8 +551,45 @@ export default function WorkshopUsers() {
     });
   };
 
-  const handleAdminCancelRegistration = async (group: GroupedRegistration) => {
+  // Fetchers rather than fetch(): a plain POST to the page URL returns the page's
+  // HTML, so the action's error never reached the banner and failures looked like success.
+  const cancelFetcher = useFetcher<{ success?: boolean; cancelled?: boolean; error?: string }>();
+  const moveFetcher = useFetcher<{
+    success?: boolean;
+    moved?: boolean;
+    toStartDate?: string;
+    error?: string;
+  }>();
+  const moveLoading = moveFetcher.state !== "idle";
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cancelFetcher.state !== "idle" || !cancelFetcher.data) return;
+    if (cancelFetcher.data.error) {
+      setCancelError(cancelFetcher.data.error);
+    } else if (cancelFetcher.data.cancelled) {
+      setSuccessMessage("Registration cancelled. A cancellation email was sent to the member.");
+    }
+  }, [cancelFetcher.state, cancelFetcher.data]);
+
+  useEffect(() => {
+    if (moveFetcher.state !== "idle" || !moveFetcher.data) return;
+    if (moveFetcher.data.error) {
+      setMoveError(moveFetcher.data.error);
+    } else if (moveFetcher.data.moved) {
+      setMoveGroup(null);
+      setMoveTargetId("");
+      setSuccessMessage(
+        moveFetcher.data.toStartDate
+          ? `Moved to ${formatBusinessDateTime(moveFetcher.data.toStartDate)}. The member was emailed.`
+          : "Registration moved. The member was emailed."
+      );
+    }
+  }, [moveFetcher.state, moveFetcher.data]);
+
+  const handleAdminCancelRegistration = (group: GroupedRegistration) => {
     setCancelError(null);
+    setSuccessMessage(null);
     const formData = new FormData();
     formData.append("actionType", "adminCancelRegistration");
     formData.append("userId", String(group.userId));
@@ -557,64 +599,19 @@ export default function WorkshopUsers() {
     } else {
       formData.append("occurrenceId", String(group.registrations[0].occurrence.id));
     }
-    try {
-      const res = await fetch(window.location.pathname, { method: "POST", body: formData });
-      try {
-        const data = await res.json();
-        if (data?.error) {
-          setCancelError(data.error);
-          return;
-        }
-      } catch {
-        if (!res.ok) {
-          setCancelError("An error occurred. Please try again.");
-          return;
-        }
-      }
-    } catch {
-      setCancelError("Network error. Please try again.");
-      return;
-    }
-    revalidate();
+    cancelFetcher.submit(formData, { method: "post" });
   };
 
-  const handleMoveRegistration = async () => {
+  const handleMoveRegistration = () => {
     if (!moveGroup || !moveTargetId) return;
     setMoveError(null);
-    setMoveLoading(true);
-
+    setSuccessMessage(null);
     const formData = new FormData();
     formData.append("actionType", "moveRegistration");
     formData.append("userId", String(moveGroup.userId));
     formData.append("fromOccurrenceId", String(moveGroup.registrations[0].occurrence.id));
     formData.append("toOccurrenceId", moveTargetId);
-
-    try {
-      const res = await fetch(window.location.pathname, { method: "POST", body: formData });
-      try {
-        const data = await res.json();
-        if (data?.error) {
-          setMoveError(data.error);
-          setMoveLoading(false);
-          return;
-        }
-      } catch {
-        if (!res.ok) {
-          setMoveError("An error occurred. Please try again.");
-          setMoveLoading(false);
-          return;
-        }
-      }
-    } catch {
-      setMoveError("Network error. Please try again.");
-      setMoveLoading(false);
-      return;
-    }
-
-    setMoveLoading(false);
-    setMoveGroup(null);
-    setMoveTargetId("");
-    revalidate();
+    moveFetcher.submit(formData, { method: "post" });
   };
 
   const [resultError, setResultError] = useState<string | null>(null);
@@ -637,6 +634,7 @@ export default function WorkshopUsers() {
     newResult?: string
   ) => {
     setResultError(null);
+    setSuccessMessage(null);
     const formData = new FormData();
     formData.append("actionType", actionType);
     formData.append("registrationIds", JSON.stringify(registrationIds));
@@ -674,6 +672,7 @@ export default function WorkshopUsers() {
 
   const handleRemoveAdminAdded = (group: GroupedRegistration) => {
     setResultError(null);
+    setSuccessMessage(null);
     attendeesFetcher.submit(
       {
         intent: "remove",
@@ -917,8 +916,17 @@ export default function WorkshopUsers() {
             )}
           </div>
 
+          {successMessage && (
+            <div
+              role="status"
+              className="mb-4 px-4 py-3 rounded-lg bg-green-50 border border-green-200 text-green-800 text-sm leading-relaxed"
+            >
+              {successMessage}
+            </div>
+          )}
+
           {cancelError && (
-            <div className="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+            <div role="alert" className="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm leading-relaxed">
               {cancelError}
             </div>
           )}

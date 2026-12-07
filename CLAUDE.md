@@ -69,7 +69,7 @@ First decide which of the two cases you are in, because it changes step 2:
 1. **Implement** the feature
 2. **Add test files for it** under `tests/`, following the existing layout, and run them until they pass
 3. **Verify end to end with Playwright MCP** — drive the real flow in the browser and confirm it behaves as expected
-4. **Regress** — `npm test` must stay fully green (currently **88 suites / 1185 tests**)
+4. **Regress** — `npm test` must stay fully green (currently **88 suites / 1191 tests**)
 5. **Typecheck** — `npm run typecheck` (currently reports no errors)
 
 #### Case B — the change touches existing functionality
