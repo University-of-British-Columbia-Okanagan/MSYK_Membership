@@ -1,5 +1,10 @@
 import { db } from "../utils/db.server";
 import { recomputeUserRoleLevel } from "./role-level.server";
+import {
+  REGISTRATIONS_PAGE_SIZE,
+  type RegistrationFilters,
+} from "~/utils/registration-filters";
+import { addBusinessDays, parseBusinessDate } from "~/utils/business-time";
 import { getUser } from "~/utils/session.server";
 import { createEquipmentSlotsForOccurrence } from "../models/equipment.server";
 import {
@@ -1765,6 +1770,96 @@ export async function getUserWorkshops(request: Request) {
   });
 
   return userWorkshops.map((entry) => entry.workshop);
+}
+
+/**
+ * The where clause for the all-registrations page. Every word of `name` must
+ * match a first or last name; dates bound the session start on the business
+ * calendar, `to` inclusive.
+ */
+export function buildRegistrationWhere(filters: RegistrationFilters) {
+  const words = filters.name.split(/\s+/).filter(Boolean);
+  const from = filters.from ? parseBusinessDate(filters.from) : null;
+  const to = filters.to ? addBusinessDays(parseBusinessDate(filters.to), 1) : null;
+
+  return {
+    ...(filters.result !== "all" ? { result: filters.result } : {}),
+    ...(words.length
+      ? {
+          AND: words.map((word) => ({
+            user: {
+              OR: [
+                { firstName: { contains: word, mode: "insensitive" as const } },
+                { lastName: { contains: word, mode: "insensitive" as const } },
+              ],
+            },
+          })),
+        }
+      : {}),
+    ...(filters.type !== "all" || filters.workshop
+      ? {
+          workshop: {
+            ...(filters.type !== "all"
+              ? { type: { equals: filters.type, mode: "insensitive" as const } }
+              : {}),
+            ...(filters.workshop
+              ? { name: { contains: filters.workshop, mode: "insensitive" as const } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(from || to
+      ? { occurrence: { startDate: { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) } } }
+      : {}),
+  };
+}
+
+const REGISTRATION_ORDER = {
+  newest: [{ occurrence: { startDate: "desc" as const } }, { id: "desc" as const }],
+  oldest: [{ occurrence: { startDate: "asc" as const } }, { id: "asc" as const }],
+  lastName: [{ user: { lastName: "asc" as const } }, { user: { firstName: "asc" as const } }, { id: "asc" as const }],
+  firstName: [{ user: { firstName: "asc" as const } }, { user: { lastName: "asc" as const } }, { id: "asc" as const }],
+  registered: [{ date: "desc" as const }, { id: "desc" as const }],
+};
+
+/**
+ * One page of registrations across every workshop, plus the totals the page
+ * needs. Replaces loading every registration ever made and filtering in the browser.
+ */
+export async function getRegistrationsPage(filters: RegistrationFilters) {
+  const where = buildRegistrationWhere(filters);
+  const [total, pendingCount] = await Promise.all([
+    db.userWorkshop.count({ where }),
+    db.userWorkshop.count({ where: { AND: [where, { result: "pending" }] } }),
+  ]);
+  const pageCount = Math.max(1, Math.ceil(total / REGISTRATIONS_PAGE_SIZE));
+  const page = Math.min(filters.page, pageCount);
+
+  const rows = await db.userWorkshop.findMany({
+    where,
+    select: {
+      id: true,
+      result: true,
+      date: true,
+      user: { select: { id: true, firstName: true, lastName: true } },
+      workshop: { select: { id: true, name: true, type: true } },
+      occurrence: { select: { id: true, startDate: true, endDate: true } },
+    },
+    orderBy: REGISTRATION_ORDER[filters.sort],
+    skip: (page - 1) * REGISTRATIONS_PAGE_SIZE,
+    take: REGISTRATIONS_PAGE_SIZE,
+  });
+
+  return { rows, total, pendingCount, page, pageCount };
+}
+
+/** Pending registrations matching the filters, on every page: what Pass All may touch. */
+export async function getPendingRegistrationIds(filters: RegistrationFilters) {
+  const rows = await db.userWorkshop.findMany({
+    where: { AND: [buildRegistrationWhere(filters), { result: "pending" }] },
+    select: { id: true },
+  });
+  return rows.map((r) => r.id);
 }
 
 /**
