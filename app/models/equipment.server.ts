@@ -23,6 +23,10 @@ import {
   parseSlotRanges,
   type EquipmentBookingRules,
 } from "~/utils/equipment-booking-rules";
+import {
+  EQUIPMENT_BOOKINGS_PAGE_SIZE,
+  type EquipmentBookingFilters,
+} from "~/utils/equipment-booking-filters";
 
 /**
  * Get equipment with prerequisites by ID
@@ -1294,6 +1298,60 @@ export async function getAvailableEquipmentSlotsForWorkshopRange(
     console.error(" Error fetching available slots:", error);
     throw new Error("Failed to fetch available slots");
   }
+}
+
+/**
+ * One page of equipment bookings whose slot starts inside the window, for the
+ * admin bookings table. A workshop's reserved slots are bookings too
+ * (`bookedFor: "workshop"`). Cancelled bookings are left out unless asked for.
+ */
+export async function getEquipmentBookingsPage(filters: EquipmentBookingFilters) {
+  const where = {
+    slot: {
+      startTime: {
+        gte: parseBusinessDate(filters.from),
+        lt: addBusinessDays(parseBusinessDate(filters.to), 1),
+      },
+    },
+    ...(filters.equipmentId ? { equipmentId: filters.equipmentId } : {}),
+    ...(filters.showCancelled ? {} : { status: { not: "cancelled" } }),
+  };
+
+  const total = await db.equipmentBooking.count({ where });
+  const pageCount = Math.max(1, Math.ceil(total / EQUIPMENT_BOOKINGS_PAGE_SIZE));
+  const page = Math.min(filters.page, pageCount);
+
+  const rows = await db.equipmentBooking.findMany({
+    where,
+    select: {
+      id: true,
+      status: true,
+      bookedFor: true,
+      equipment: { select: { id: true, name: true } },
+      user: { select: { firstName: true, lastName: true, email: true } },
+      workshop: { select: { name: true } },
+      slot: {
+        select: {
+          startTime: true,
+          endTime: true,
+          workshopOccurrence: { select: { workshop: { select: { name: true } } } },
+        },
+      },
+    },
+    orderBy: [{ slot: { startTime: "asc" } }, { equipment: { name: "asc" } }, { id: "asc" }],
+    skip: (page - 1) * EQUIPMENT_BOOKINGS_PAGE_SIZE,
+    take: EQUIPMENT_BOOKINGS_PAGE_SIZE,
+  });
+
+  return { rows, total, page, pageCount };
+}
+
+/** Every machine's name and availability, for the bookings page's filter and toggles. */
+export async function getEquipmentAvailabilityList() {
+  return db.equipment.findMany({
+    select: { id: true, name: true, availability: true },
+    orderBy: { name: "asc" },
+  });
 }
 
 /**
