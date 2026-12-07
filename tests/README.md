@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 88 suites, 1191 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 91 suites, 1230 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -98,6 +98,7 @@ tests/
 │   ├── user.{payment-method,rolelevel,access-summary}.test.ts
 │   ├── user.admin-list.test.ts          # Admin Settings users table: no waiver or password, hasWaiver via SQL
 │   ├── workshop.{basic,cancellation,capacity,move,occurrence-status,registration}.test.ts
+│   ├── workshop.registrations-page.test.ts  # all registrations: where clause, paging, sort, pending ids
 │   └── workshop.view-users.test.ts      # the narrow View Users queries, no waiver or password
 ├── services/                    # app/services/
 │   ├── access-control-sync.server.test.ts
@@ -123,6 +124,7 @@ tests/
 │   ├── googleCalendar.event-time.test.ts  # RFC 3339 with the -06:00 offset
 │   ├── occurrences.test.ts
 │   ├── orientation-history.test.ts         # per-user orientation sessions, series collapsed, result labels
+│   ├── registration-filters.test.ts        # all registrations URL filters: defaults, bad values, round-trip
 │   ├── registration-restore.test.ts        # re-opening the document gates after a failed submit
 │   ├── role-level-rules.test.ts            # deriveRoleLevel() and what ROLE_LEVEL_USER_SELECT counts
 │   ├── session.register-minor.test.ts      # register() stores the guardian, notifies staff
@@ -158,6 +160,7 @@ tests/
 │       ├── paymentsuccess.verify.test.ts
 │       ├── profile.volunteer-hours.test.ts
 │       ├── userworkshop.test.ts              # View Users: session picker, results, and cancel/move feedback
+│       ├── alluserworkshop.test.ts           # all registrations: URL filters, in-place result, Pass All pending only
 │       ├── workshopdetails.payload.test.ts   # no other members' registrations on the public page
 │       └── workshopofferagain.auth.test.ts
 ├── fixtures/                    # per-domain mock setup + sample data
