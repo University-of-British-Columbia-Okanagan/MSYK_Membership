@@ -187,7 +187,7 @@ Specs mirror the source tree. A file with more than roughly 20 tests is split by
 
 ## Background jobs
 
-Three jobs run for the life of the server process, all started from `entry.server.ts`. Each has its own spec, and the wiring that starts them has one too. **Production does not start `entry.server.ts`**: its server-only start script runs the billing job alone, so the role sync and occurrence status jobs do not run there. Code that changes what a role level depends on must call `recomputeUserRoleLevel()` (`models/role-level.server.test.ts`), and a test for it should assert that call rather than lean on the cron:
+Three jobs run for the life of the server process, all started from `entry.server.ts`. Each has its own spec, and the wiring that starts them has one too. Production does not start `entry.server.ts`; its server-only `start.sh` starts the same three jobs. Code that changes what a role level depends on still calls `recomputeUserRoleLevel()` (`models/role-level.server.test.ts`) so the change applies at once, and a test for it should assert that call rather than lean on the cron:
 
 | Job | Cadence | Started by | Spec |
 |-----|---------|-----------|------|

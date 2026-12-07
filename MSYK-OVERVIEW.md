@@ -44,7 +44,7 @@ Three jobs start automatically from `entry.server.ts` (the process run by `npm r
 
 The occurrence status job flips occurrences from `active` to `past` once their `startDate` has passed.
 
-**In production only the billing job runs.** Production does not start `entry.server.ts`; its server-only start script calls `startMonthlyMembershipCheck()` alone. Role levels are therefore not re-derived every 15 seconds there, and occurrences stay `active` after they start. Every action that changes an orientation result recomputes that member's level itself (`recomputeUserRoleLevel()`), and `scripts/role-level-dry-run.ts` reports, read-only, what the two missing jobs would change if they were switched on.
+**Production starts all three jobs from its own start script.** It does not run `entry.server.ts`; its server-only `start.sh` imports the three model files in one background process and starts each job, then starts the web server. Every action that changes an orientation result also recomputes that member's level at once (`recomputeUserRoleLevel()`), so it does not wait up to 15 seconds for the sync. `scripts/role-level-dry-run.ts` is a read-only health check of what the two correcting jobs would still change; on a healthy server it reports nothing.
 
 ### Business Timezone
 
@@ -467,7 +467,7 @@ The `syncUserDoorAccess()` function is automatically called when:
 - Admin revokes membership (`revokeUserMembershipByAdmin()`)
 - Admin unrevokes membership (`unrevokeUserMembershipByAdmin()`)
 - Automated billing cron updates role levels (`startMonthlyMembershipCheck()`)
-- Role level sync cron corrects any incorrect levels every 15 seconds (`startRoleLevelSyncCron()`; not run in production)
+- Role level sync cron corrects any incorrect levels every 15 seconds (`startRoleLevelSyncCron()`)
 - Membership refund is processed (`refundMembershipSubscription()`)
 
 **Error Handling:**
@@ -786,7 +786,7 @@ For people who attended a session they never registered for, such as a group ori
 2. The session must qualify (`canRecordAttendance()`): no day of it cancelled, and its last day today or earlier on the business calendar. A same-day session qualifies before it starts. The page and the server apply the same rule
 3. **Review** calls `/api/admin/attendees` with `intent` `preview` (`previewAdminAttendees()`), which writes nothing and shows per person what will happen: recorded as passed, a pending, cancelled or failed registration switched to passed, or already passed (no change). It warns, without blocking, when the session would go over capacity, the person already passed this workshop on another date, or they have not passed a prerequisite
 4. **Confirm and record** posts `intent` `add` (`addAdminAttendees()`). In one transaction, every day of the session gets a row: new rows are `result` `passed` with no payment, no price variation and `addedByAdminId` set to the admin; existing rows are switched to `passed`, keep their payment and are not marked admin-added. At most 200 people per request
-5. Each changed member's role level is recomputed with `recomputeUserRoleLevel()`, which syncs Brivo when the level changes, since production does not run the role sync cron
+5. Each changed member's role level is recomputed with `recomputeUserRoleLevel()`, which syncs Brivo when the level changes, so the new level applies at once rather than at the next 15-second sync
 6. To undo a mistake, the row menu's **Remove (added by mistake)** posts `intent` `remove` (`removeAdminAddedRegistrations()`), which deletes only admin-added rows of that workshop and recomputes the levels. If any requested row is a member's own registration the whole request is refused
 
 ### Workflow 11: Equipment Booking (Single Slot)
@@ -872,7 +872,7 @@ As with workshops, cancellation and refund are two separate steps. Cancelling ne
 - If active membership exists (standard plan): Level 3
 - If no active membership but orientation completed: Level 2
 - If no orientation completed: Level 1
-- A separate role level sync cron (`startRoleLevelSyncCron()`) runs every 15 seconds to catch and correct any drift (development only; production does not run it, see Background Jobs)
+- A separate role level sync cron (`startRoleLevelSyncCron()`) runs every 15 seconds to catch and correct any drift (in production too, started by `start.sh`; see Background Jobs)
 
 ### Workflow 15: Google Calendar Integration (Optional)
 
@@ -1702,12 +1702,12 @@ The following acceptance criteria should be manually tested by QA in the applica
 
 **Scripts:**
 - `scripts/reanchor-times.cjs` - Production repair tool: re-anchors future session and slot times when the business timezone's rule changes
-- `scripts/role-level-dry-run.ts` - Read-only production report of the role level and door access changes, and stale `active` sessions, that the two jobs production does not run would produce
+- `scripts/role-level-dry-run.ts` - Read-only health check: the role level and door access changes, and stale `active` sessions, that the role sync and status jobs would still correct (zero on a healthy server)
 - `test-scripts/generate-bench-data.ts` - Production-scale data for a separate local database whose name contains `bench`, for measuring page load and payload size
 - `app/logging/logger.ts` - Winston logger (`logs/error.log`, `logs/all_logs.log`)
 
 **Server entry:**
-- `entry.server.ts` - Starts the three background jobs (role level sync, membership billing, workshop occurrence status). Production does not run it; its start script starts only membership billing
+- `entry.server.ts` - Starts the three background jobs (role level sync, membership billing, workshop occurrence status). Production does not run it; its server-only `start.sh` starts the same three jobs
 
 **Database:**
 - `prisma/schema.prisma` - Database schema and model definitions

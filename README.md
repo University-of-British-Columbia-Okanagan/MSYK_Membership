@@ -380,7 +380,7 @@ After login, users are redirected to role-appropriate dashboards:
 - `seed.ts` — Database seed script
 - `tests/`, `test-scripts/` — Jest tests and test-data scripts
 - `scripts/reanchor-times.cjs` — production repair tool that re-anchors future session and slot times when the business timezone's rule changes (see [Business Timezone](#business-timezone))
-- `scripts/role-level-dry-run.ts`: read-only production report of what the role level sync and occurrence status jobs would change if they were switched on (see [Cron Jobs](#cron-jobs))
+- `scripts/role-level-dry-run.ts`: read-only health check of what the role level sync and occurrence status jobs would still change; zero on a healthy server (see [Cron Jobs](#cron-jobs))
 - `.env.example` — every environment variable, with placeholders
 
 **Application Structure:**
@@ -503,7 +503,7 @@ All server-side code uses the `*.server.ts` naming convention. These files:
 - **One rule, in one place:** `deriveRoleLevel()` and `ROLE_LEVEL_USER_SELECT` in `app/utils/role-level-rules.ts`. The select loads passed orientations (case-insensitive `result` and workshop `type`) and memberships whose status is in `ROLE_LEVEL_MEMBERSHIP_STATUSES` (`active`, `ending`, `cancelled`); `inactive` and `revoked` rows never count. The sync cron, `recomputeUserRoleLevel()` and `scripts/role-level-dry-run.ts` all use it, so they cannot disagree
 - **Role Level Sync Cron:** `startRoleLevelSyncCron()` in `app/models/user.server.ts` — runs every 15 seconds (`*/15 * * * * *`). It loads every user in one batched read with `ROLE_LEVEL_USER_SELECT`, then writes per user, updating and re-syncing door access only for those whose level actually drifted
 - **Per-user recompute:** `recomputeUserRoleLevel(userId)` in `app/models/role-level.server.ts` re-derives one user's level, saves it and calls `syncUserDoorAccess()` only when it changed, returning `{ userId, previousLevel, level }` (or `null` for a missing user). `updateRegistrationResult()` and `updateMultipleRegistrations()` call it for every user whose orientation result changed, and `addAdminAttendees()` / `removeAdminAddedRegistrations()` for every user they touch. Before this they had their own copy of the rule: any `UserMembership` row at all, even an `inactive` one, counted for level 3, level 4 was never derived (a level 4 member could be written back down to 3), and Brivo was never synced
-- **Production does not run the sync cron** (see [Cron Jobs](#cron-jobs)), so code that changes what a level depends on must call `recomputeUserRoleLevel()` itself rather than relying on the cron to catch up
+- **Recompute at the point of change:** code that changes what a level depends on calls `recomputeUserRoleLevel()` itself, so the new level (and door access) applies at once instead of at the next 15-second sync
 
 ### Cron Jobs
 
@@ -517,9 +517,9 @@ Three background jobs are started from `entry.server.ts` (the server process, ru
 
 The workshop status job runs immediately on startup and then every 1 second, keeping `WorkshopOccurrence.status` up-to-date as time passes.
 
-**Production runs only the billing job.** Production does not start `entry.server.ts`; its server-only start script (`start.sh`, on the production host and not in this repo) calls `startMonthlyMembershipCheck()` alone. The 15-second role level sync and the 1-second occurrence status job therefore do not run in production: stored role levels are only as current as the code that writes them, and occurrences stay `active` after they start. Anything that changes what a role level depends on must call `recomputeUserRoleLevel()` (see [RBAC](#role-based-access-control-rbac)).
+**Production starts the jobs from `start.sh`, not `entry.server.ts`.** Its server-only start script (`start.sh`, on the production host and not in this repo) runs one background `node --import tsx --eval` that imports `membership.server.ts`, `workshop.server.ts` and `user.server.ts` and starts all three jobs, then `exec npm run start`. All three run in production. A `ps` listing cuts that multi-line `--eval` off after the first import, so it can look as if only billing runs; read `start.sh` instead. Actions that change what a role level depends on still call `recomputeUserRoleLevel()` so the change applies at once (see [RBAC](#role-based-access-control-rbac)).
 
-Before switching either job on in production, run `scripts/role-level-dry-run.ts`. It is read-only: it lists every user whose stored `roleLevel` differs from what `deriveRoleLevel()` gives (grouped by move, e.g. `1 -> 2`), how many would gain or lose Brivo door access as a result, and how many sessions are still `active` after they started. Add `--csv` for one line per changed user. From the production host:
+To check that the jobs are doing their work, run `scripts/role-level-dry-run.ts`. It is read-only, and on a healthy server every count is zero: it lists every user whose stored `roleLevel` differs from what `deriveRoleLevel()` gives (grouped by move, e.g. `1 -> 2`), how many would gain or lose Brivo door access as a result, and how many sessions are still `active` after they started. Add `--csv` for one line per changed user. From the production host:
 
 ```bash
 sudo docker compose exec web mkdir -p /app/scripts   # the image has no scripts/ folder
@@ -583,7 +583,7 @@ Admins can record people who attended a session they never registered for, such 
 - **Existing rows** on the session (`pending`, `cancelled` or `failed`) are switched to `passed`, keep their payment, and are not marked admin-added. Someone already passed on every day is left unchanged
 - **Warnings, not refusals:** going over capacity, having already passed this workshop on another date, and missing prerequisites are shown on the review step but do not block the add
 - **No email** is sent, and at most 200 people can be added at a time
-- **Role levels** are recomputed with `recomputeUserRoleLevel()` for everyone changed, because production does not run the role sync cron
+- **Role levels** are recomputed with `recomputeUserRoleLevel()` for everyone changed, so the new level applies at once rather than at the next 15-second sync
 - **Removing:** `removeAdminAddedRegistrations()` deletes only admin-added rows of that workshop and recomputes the levels. If any requested row is a member's own registration it refuses the whole request, so those still go through Cancel Registration and its refund flow
 - **The API** (`routes/api/admin-attendees.tsx`) is admin-only and returns 403 otherwise. GET `?q=` searches users once the query has at least 2 characters: every word must match a first name, last name or email (case-insensitive), at most 20 results. POST takes `intent` `preview`, `add` or `remove`. A refused request returns `{ error }` with the model's `AttendanceError` message; any other failure returns a generic "Something went wrong. Nothing was changed."
 
@@ -754,7 +754,7 @@ A Stripe promotion code entered at membership checkout applies to every later re
 - Admin revokes membership (`revokeUserMembershipByAdmin()`)
 - Admin unrevokes membership (`unrevokeUserMembershipByAdmin()`)
 - Automated billing cron updates role levels (`startMonthlyMembershipCheck()`)
-- Role level sync cron corrects incorrect levels (`startRoleLevelSyncCron()`; not run in production)
+- Role level sync cron corrects incorrect levels (`startRoleLevelSyncCron()`)
 - Membership refund processed (`refundMembershipSubscription()`)
 
 **Integration Features:**
@@ -834,7 +834,7 @@ See [docs/apidocs.brivo.com_.2025-11-25T01_49_47.688Z.md](./docs/apidocs.brivo.c
 **Role-Based Access Control:**
 - Role levels 1-4 with strict AND chain requirements
 - `allowLevel4` flag for admin-granted advanced access
-- `startRoleLevelSyncCron()` corrects drift every 15 seconds where it runs (not in production); `recomputeUserRoleLevel()` corrects one user on demand
+- `startRoleLevelSyncCron()` corrects drift every 15 seconds; `recomputeUserRoleLevel()` corrects one user on demand
 
 **Workshop Offer System:**
 - `offerId` on `WorkshopOccurrence` groups scheduling rounds
@@ -1022,7 +1022,7 @@ All models are in `app/models/` (*.server.ts). Some API logic is also in `app/ro
 - `savePaymentMethod()`, `getSavedPaymentMethod()`, `deletePaymentMethod()`, `chargePaymentMethod()`
 - `getOrCreateStripeCustomer()`
 - `updateUserVolunteerStatus()`, `getUserVolunteerHistory()`, `getUserCurrentVolunteerStatus()`
-- **`startRoleLevelSyncCron()`** — every 15 seconds, corrects all user role levels in batch (not run in production; see [Cron Jobs](#cron-jobs))
+- **`startRoleLevelSyncCron()`** — every 15 seconds, corrects all user role levels in batch (see [Cron Jobs](#cron-jobs))
 
 #### Role Level (`role-level.server.ts`)
 - `recomputeUserRoleLevel(userId)`: re-derives one user's level with `deriveRoleLevel()`, saves it and syncs door access only when it changed
