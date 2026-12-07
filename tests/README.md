@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 91 suites, 1230 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 94 suites, 1251 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -89,6 +89,7 @@ tests/
 │   ├── admin-attendees.test.ts      # admin-recorded attendance: eligible sessions, outcomes, warnings, remove
 │   ├── admin.settings.test.ts
 │   ├── equipment.{basic,booking,cancellation,checkout,settings,slots}.test.ts
+│   ├── equipment.bookings-page.test.ts  # all equipment bookings: date window, cancelled hidden, paging, narrow select
 │   ├── issue.server.test.ts
 │   ├── membership.{server,cron,discount-apply,discount-lifecycle,ownership,resync-impact}.test.ts
 │   ├── membership.plan-delete.test.ts   # a plan anyone has held cannot be deleted
@@ -120,6 +121,7 @@ tests/
 │   ├── email.membership-discount.test.ts
 │   ├── email.membership-resubscribe.test.ts # the saved date, every cycle
 │   ├── email.minor-registration.test.ts    # the under-18 staff notice
+│   ├── equipment-booking-filters.test.ts  # all equipment bookings URL filters: 14-day default, bad values, round-trip
 │   ├── equipment-booking-rules.test.ts    # level 3 hours, closures, level 4 window
 │   ├── googleCalendar.event-time.test.ts  # RFC 3339 with the -06:00 offset
 │   ├── occurrences.test.ts
@@ -161,6 +163,7 @@ tests/
 │       ├── profile.volunteer-hours.test.ts
 │       ├── userworkshop.test.ts              # View Users: session picker, results, and cancel/move feedback
 │       ├── alluserworkshop.test.ts           # all registrations: URL filters, in-place result, Pass All pending only
+│       ├── allequipmentbooking.test.ts       # all equipment bookings: admin only, filtered page, Enable/Disable
 │       ├── workshopdetails.payload.test.ts   # no other members' registrations on the public page
 │       └── workshopofferagain.auth.test.ts
 ├── fixtures/                    # per-domain mock setup + sample data

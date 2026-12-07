@@ -222,6 +222,8 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - `app/routes/dashboard/workshops.tsx` - Workshop browsing and registration
 - `app/routes/dashboard/userworkshop.tsx` - Per-workshop registrations list with the session picker, result/date filters, sort, result marking, and admin cancel and move actions
 - `app/utils/workshop-sessions.ts` - `groupOccurrencesIntoSessions()`, `pickDefaultSession()`, `resolveSelectedSession()` for the session picker, and `canRecordAttendance()` (client-safe)
+- `app/routes/dashboard/alluserworkshop.tsx` - All registrations across every workshop, paged and filtered on the server, with in-place result changes and pending-only Pass All
+- `app/utils/registration-filters.ts` - `parseRegistrationFilters()` and `registrationFiltersToParams()`, the all registrations URL filters (client-safe)
 - `app/models/admin-attendees.server.ts` - `previewAdminAttendees()`, `addAdminAttendees()`, `removeAdminAddedRegistrations()` for admin-recorded attendance
 - `app/components/ui/Dashboard/AddAttendeesDialog.tsx` - The Add attendees / Record a workshop dialog, shared by View Users and the Admin Settings users table
 
@@ -256,9 +258,18 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - Slots freed for rebooking
 - Cancellation record created in `EquipmentCancelledBooking`
 
+**Admin: All Equipment Bookings (`/dashboard/allequipmentbooking`):**
+- Admin only (403 otherwise); reached from the **All bookings** button on `/dashboard/equipments`, which only admins see
+- A dated table with one row per booking: date, time, machine, who booked it (name and email, or "Reserved for workshop: <name>" for a workshop's slots) and status (Booked, Reserved or Cancelled). Free slots are not listed
+- Opens on today through the next 14 days on the business calendar. Filters: a From/to date range (the last day inclusive), one machine, and **Show cancelled** (cancelled bookings are hidden by default). **Back to the next 14 days** returns to the default view. Filters live in the URL (`?from`, `to`, `equipment`, `cancelled=1`, `page`) and any change returns to page 1
+- Paged on the server, 50 per page, earliest slot first (`getEquipmentBookingsPage()`); a page number past the end shows the last page
+- **Machines** section at the top: each machine's availability with an Enable or Disable button (`toggleEquipmentAvailability()`, unchanged)
+
 **Key Files:**
-- `app/models/equipment.server.ts` - Equipment CRUD, booking, prerequisites
+- `app/models/equipment.server.ts` - Equipment CRUD, booking, prerequisites; `getEquipmentBookingsPage()` and `getEquipmentAvailabilityList()` for the admin bookings table
 - `app/models/payment.server.ts` - Equipment payment and refund processing
+- `app/routes/dashboard/allequipmentbooking.tsx` - Admin all equipment bookings table and machine Enable/Disable
+- `app/utils/equipment-booking-filters.ts` - `parseEquipmentBookingFilters()`, `equipmentBookingFiltersToParams()` and `defaultBookingWindow()` (client-safe)
 - `app/routes/dashboard/equipmentbooking.tsx` - Booking interface (route `/dashboard/equipmentbooking/:id`)
 
 ### 7. Payment Processing
@@ -1011,7 +1022,7 @@ Every implementation then follows **implement → test → verify end to end**. 
 1. Implement the feature
 2. Add test files under `tests/` and make them pass
 3. Verify end to end in a real browser via the Playwright MCP server
-4. `npm test` — the suite must stay fully green (**91 suites / 1230 tests**)
+4. `npm test` — the suite must stay fully green (**94 suites / 1251 tests**)
 5. `npm run typecheck`
 
 **Change to existing functionality** — assume this whenever an existing function, route, query, or schema field is edited, since the existing tests encode the old behaviour
@@ -1162,7 +1173,9 @@ The acceptance criteria are organized into three categories:
 | - | View Users Sessions | Occurrences grouped into sessions (a series is one), distinct registered users counted, cancelled only when every day is; the default is the most recently started session, else the next upcoming, cancelled last; `?occurrence=` resolves any day of a series and falls back for an unknown id | `tests/utils/workshop-sessions.test.ts`, `tests/routes/dashboard/userworkshop.test.ts` |
 | - | Admin-Recorded Attendance | Only sessions with no day cancelled and whose last day is today or earlier on the business calendar qualify (judged on the business clock, not UTC); a series needs its last day; 1 to 200 people; pending, cancelled and failed rows switch to passed without being marked admin-added, new rows are passed and admin-added, a series is recorded on every day, someone passed on every day is left alone; capacity, earlier passes and missing prerequisites only warn; levels recomputed; remove deletes only admin-added rows and refuses a member's own | `tests/models/admin-attendees.test.ts`, `tests/utils/workshop-sessions.test.ts` |
 | - | Admin Attendees API | Anonymous and non-admin users get 403 on search and changes; search needs 2 characters, matches every word against names and email, 20 results; preview and add use the signed-in admin's id; a refused request returns the model's message and any other failure a safe generic one | `tests/routes/api/admin-attendees.test.ts` |
-| - | View Users Results Action | Only this workshop's registrations are updated; Pass All touches `pending` rows only; malformed ids and non-admins are refused; a failed update is reported | `tests/routes/dashboard/userworkshop.test.ts` |
+| - | View Users Results Action | Only this workshop's registrations are updated; Pass All touches `pending` rows only; malformed ids and non-admins are refused; a failed update is reported; Cancel and Move report refusals and success | `tests/routes/dashboard/userworkshop.test.ts` |
+| - | All Registrations | Filters parsed from the URL with safe defaults; every name word must match; session dates bounded on the business calendar; 50 per page, clamped to the last page; Pass All passes only `pending` rows matching the filters, found on the server; results save in place; non-admins refused | `tests/utils/registration-filters.test.ts`, `tests/models/workshop.registrations-page.test.ts`, `tests/routes/dashboard/alluserworkshop.test.ts` |
+| - | All Equipment Bookings | Default window is today to 14 days ahead on the business calendar; bad values fall back; cancelled bookings hidden unless asked; machine filter; 50 per page; no whole user row selected; Enable/Disable unchanged; non-admins refused | `tests/utils/equipment-booking-filters.test.ts`, `tests/models/equipment.bookings-page.test.ts`, `tests/routes/dashboard/allequipmentbooking.test.ts` |
 | - | Narrow Payloads | View Users queries select no waiver or password and can be limited to one session; membership pages read only the access summary; the profile returns document flags; the public workshop page and the payment page carry no other members' registrations; the admin dashboard loader no longer loads every registration | `tests/models/workshop.view-users.test.ts`, `tests/models/user.access-summary.test.ts`, `tests/models/profile.details.test.ts`, `tests/routes/dashboard/workshopdetails.payload.test.ts`, `tests/routes/dashboard/payment.cutoff.test.ts`, `tests/routes/dashboard/admindashboard.auth.test.ts` |
 | - | Membership Plan Deletion Guard | A plan nobody has held deletes; any membership (inactive included) or signed agreement blocks it with nothing deleted; members are counted once across both; the action checks confirmation first and explains the refusal | `tests/models/membership.plan-delete.test.ts`, `tests/routes/dashboard/memberships.plan-delete.test.ts` |
 | - | Google Calendar List | The calendar list route returns id and summary, an empty list when Google is not connected, and an explanation instead of an error when Google fails | `tests/routes/api/google-calendar.calendars.test.ts` |
@@ -1677,6 +1690,7 @@ The following acceptance criteria should be manually tested by QA in the applica
 - `app/utils/role-level-rules.ts` - `deriveRoleLevel()` and `ROLE_LEVEL_USER_SELECT`, the one definition of how a role level is earned
 - `app/utils/workshop-sessions.ts` - Session grouping, default selection, and `canRecordAttendance()` for the View Users page (client-safe)
 - `app/utils/orientation-history.ts` - `buildOrientationHistory()`, the per-user Orientation History in Admin Settings → User Settings (client-safe)
+- `app/utils/registration-filters.ts`, `app/utils/equipment-booking-filters.ts` - URL filters for the all registrations and all equipment bookings admin pages (client-safe)
 - `app/utils/email.server.ts` - Email composition and sending
 - `app/utils/db.server.ts` - Database singleton instance
 - `app/utils/googleCalendar.server.ts` - Google Calendar OAuth and event management
