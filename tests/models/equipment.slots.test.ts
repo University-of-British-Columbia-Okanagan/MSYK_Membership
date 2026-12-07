@@ -270,6 +270,46 @@ describe("equipment.server - Slots", () => {
     });
   });
 
+  describe("getEquipmentSlotsWithStatus visible window", () => {
+    afterEach(() => jest.useRealTimers());
+
+    it("loads only slots inside the visible grid, from today's business midnight", async () => {
+      jest.useFakeTimers({
+        now: new Date("2026-11-14T14:00:00Z"), // Sat Nov 14, 08:00 business
+        doNotFake: ["nextTick", "setImmediate"],
+      });
+      db.equipment.findMany.mockResolvedValue([]);
+
+      await getEquipmentSlotsWithStatus(1, false);
+
+      const where = db.equipment.findMany.mock.calls[0][0].include.slots.where;
+      // 7 visible days (the fixture's setting): Sat 14 00:00 to Sat 21 00:00, UTC-6.
+      expect(where).toEqual({
+        startTime: {
+          gte: new Date("2026-11-14T06:00:00Z"),
+          lt: new Date("2026-11-21T06:00:00Z"),
+        },
+      });
+    });
+
+    it("reads the visibility setting once, not once per machine", async () => {
+      const { getAdminSetting } = require("~/models/admin.server");
+      db.equipment.findMany.mockResolvedValue([
+        createMockEquipment({ id: 1, slots: [] }),
+        createMockEquipment({ id: 2, slots: [] }),
+        createMockEquipment({ id: 3, slots: [] }),
+      ]);
+      (getAdminSetting as jest.Mock).mockClear();
+
+      await getEquipmentSlotsWithStatus(1, false);
+
+      const visibilityReads = (getAdminSetting as jest.Mock).mock.calls.filter(
+        ([key]) => key === "equipment_visible_registrable_days"
+      );
+      expect(visibilityReads).toHaveLength(1);
+    });
+  });
+
   describe("getAllEquipmentWithBookings", () => {
     it("returns equipment with slot booking info", async () => {
       const equipment = createMockEquipment({ slots: [createMockSlot()] });

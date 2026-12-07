@@ -197,7 +197,39 @@ export async function addMembershipPlan(data: MembershipPlanData) {
  * @param planId The ID of the membership plan to delete
  * @returns Object with success status
  */
+export class MembershipPlanInUseError extends Error {
+  constructor(public memberCount: number) {
+    super(
+      `This plan cannot be deleted because ${memberCount} member${memberCount === 1 ? " has" : "s have"} held it. Deleting it would erase their membership history and signed agreements. Edit the plan instead.`
+    );
+    this.name = "MembershipPlanInUseError";
+  }
+}
+
+/**
+ * Distinct members who have ever held this plan, counting signed agreement
+ * forms too. Deleting a plan cascades to both, so any usage blocks deletion.
+ */
+export async function getMembershipPlanMemberCount(planId: number) {
+  const [memberships, forms] = await Promise.all([
+    db.userMembership.findMany({
+      where: { membershipPlanId: planId },
+      select: { userId: true },
+      distinct: ["userId"],
+    }),
+    db.userMembershipForm.findMany({
+      where: { membershipPlanId: planId },
+      select: { userId: true },
+      distinct: ["userId"],
+    }),
+  ]);
+  return new Set([...memberships, ...forms].map((r) => r.userId)).size;
+}
+
 export async function deleteMembershipPlan(planId: number) {
+  const memberCount = await getMembershipPlanMemberCount(planId);
+  if (memberCount > 0) throw new MembershipPlanInUseError(memberCount);
+
   try {
     // First, get all users who have memberships for this plan
     const affectedMemberships = await db.userMembership.findMany({

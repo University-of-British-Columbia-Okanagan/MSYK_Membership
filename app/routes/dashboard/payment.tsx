@@ -27,6 +27,13 @@ import {
 } from "~/utils/membership-rules";
 
 // Loader: load either workshop data or membership plan data based on route parameters
+// The page reads only the workshop's own fields. Its occurrences carry every
+// registration, other members' payment ids included, so they stay on the server.
+function clientWorkshop<T extends { occurrences?: unknown }>(workshop: T) {
+  const { occurrences: _occurrences, ...rest } = workshop;
+  return rest;
+}
+
 export const loader: LoaderFunction = async ({ params, request }) => {
   const user = await getUser(request);
   if (!user) {
@@ -244,7 +251,7 @@ export const loader: LoaderFunction = async ({ params, request }) => {
     const gstPercentage = await getAdminSetting("gst_percentage", "5");
 
     return {
-      workshop,
+      workshop: clientWorkshop(workshop),
       occurrence,
       user,
       isMultiDayWorkshop: false,
@@ -309,7 +316,7 @@ export const loader: LoaderFunction = async ({ params, request }) => {
     const gstPercentage = await getAdminSetting("gst_percentage", "5");
 
     return {
-      workshop,
+      workshop: clientWorkshop(workshop),
       occurrence,
       user,
       isMultiDayWorkshop: false,
@@ -372,7 +379,7 @@ export const loader: LoaderFunction = async ({ params, request }) => {
     const gstPercentage = await getAdminSetting("gst_percentage", "5");
 
     return {
-      workshop,
+      workshop: clientWorkshop(workshop),
       occurrence: occurrences[0],
       user,
       isMultiDayWorkshop: true,
@@ -446,7 +453,7 @@ export const loader: LoaderFunction = async ({ params, request }) => {
     const gstPercentage = await getAdminSetting("gst_percentage", "5");
 
     return {
-      workshop,
+      workshop: clientWorkshop(workshop),
       occurrence: occurrences[0],
       user,
       isMultiDayWorkshop: true,

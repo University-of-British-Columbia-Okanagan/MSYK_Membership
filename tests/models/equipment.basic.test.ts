@@ -194,14 +194,15 @@ describe("equipment.server - Basic Operations", () => {
 
   describe("getAllEquipment", () => {
     it("returns equipment with availability status", async () => {
-      const equipment = createMockEquipment({
-        slots: [
-          { id: 1, isBooked: false },
-          { id: 2, isBooked: true },
-        ],
-      });
+      const equipment = createMockEquipment();
 
       db.equipment.findMany.mockResolvedValue([equipment]);
+      // Counts come from the database, never by loading every slot.
+      db.equipmentSlot.groupBy.mockResolvedValue([
+        { equipmentId: equipment.id, isBooked: false, _count: { _all: 1 } },
+        { equipmentId: equipment.id, isBooked: true, _count: { _all: 1 } },
+        { equipmentId: equipment.id + 1, isBooked: true, _count: { _all: 5 } },
+      ]);
 
       const result = await getAllEquipment();
 
@@ -214,6 +215,18 @@ describe("equipment.server - Basic Operations", () => {
           status: "available",
         })
       );
+      expect(db.equipment.findMany.mock.calls[0][0]).not.toHaveProperty("include");
+    });
+
+    it("reports zero slots for equipment that has none", async () => {
+      const equipment = createMockEquipment();
+      db.equipment.findMany.mockResolvedValue([equipment]);
+      db.equipmentSlot.groupBy.mockResolvedValue([]);
+
+      const [row] = await getAllEquipment();
+
+      expect(row.totalSlots).toBe(0);
+      expect(row.bookedSlots).toBe(0);
     });
   });
 

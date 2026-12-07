@@ -44,6 +44,8 @@ Three jobs start automatically from `entry.server.ts` (the process run by `npm r
 
 The occurrence status job flips occurrences from `active` to `past` once their `startDate` has passed.
 
+**In production only the billing job runs.** Production does not start `entry.server.ts`; its server-only start script calls `startMonthlyMembershipCheck()` alone. Role levels are therefore not re-derived every 15 seconds there, and occurrences stay `active` after they start. Every action that changes an orientation result recomputes that member's level itself (`recomputeUserRoleLevel()`), and `scripts/role-level-dry-run.ts` reports, read-only, what the two missing jobs would change if they were switched on.
+
 ### Business Timezone
 
 Every time a person reads or types is on one fixed business clock, UTC-6 all year (`BUSINESS_TIME_ZONE = "Etc/GMT+6"` in `app/config/timezone.ts`), whatever zone the server or the viewer's device uses. NWT stopped changing clocks on 2026-11-01, and devices with stale tz data had shifted every November 2026 session by an hour. Pages, forms, emails, the equipment grid, the `/home` calendar and Google Calendar events all go through `app/utils/business-time.ts`, and `tests/utils/business-time.guard.test.ts` fails on any host-clock date call in `app/`. If NWT's rules change again, `BUSINESS_TIME_ZONE` must change and existing future sessions must be re-anchored with `scripts/reanchor-times.cjs` in the same deploy. README.md → Business Timezone has the details.
@@ -136,7 +138,12 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - Level 2: No membership on file, but completed orientation(s)
 - Level 1: No membership and no orientation
 
-**"Membership on file" means status `active`, `ending`, or `cancelled`** — `startRoleLevelSyncCron()` treats all three as still granting access, which is what keeps a cancelled member at Level 3 until their term actually lapses. Only when the daily billing cron flips the record to `inactive` (or it is deleted) does the user drop to Level 2/1. Brivo door access is stricter and uses `status === "active"` alone, so a cancelled Level 4 member keeps portal access but loses the physical door immediately.
+**"Membership on file" means status `active`, `ending`, or `cancelled`** — the shared rule in `app/utils/role-level-rules.ts` (used by `startRoleLevelSyncCron()` and `recomputeUserRoleLevel()`) treats all three as still granting access, which is what keeps a cancelled member at Level 3 until their term actually lapses. Only when the daily billing cron flips the record to `inactive` (or it is deleted) does the user drop to Level 2/1. Brivo door access is stricter and uses `status === "active"` alone, so a cancelled Level 4 member keeps portal access but loses the physical door immediately.
+
+**Deleting a Membership Plan (Admin):**
+- Refused once anyone has held the plan, in any status, or signed an agreement form for it, because deletion cascades to those `UserMembership` and `UserMembershipForm` rows and would erase billing history and signed agreements
+- The admin sees the reason under the plan card ("...Edit the plan instead."), raised as `MembershipPlanInUseError` by `deleteMembershipPlan()` after `getMembershipPlanMemberCount()`
+- Cancelling the browser confirm now really cancels: the Delete button was a submit button, so the form posted (and the plan was deleted) whichever choice was made. The action also checks the confirmation before deleting rather than after
 
 **Membership Revocation (Admin Action):**
 - Admin can revoke a user's membership access globally (ban status)
@@ -193,15 +200,19 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - Cancellation confirmation email sent (`sendWorkshopCancellationEmail`)
 
 **Admin — Workshop Registrations Page (`/dashboard/admin/workshop/:workshopId/users`):**
-- Lists all users registered for a specific workshop or orientation
+- Lists the users registered for one session of a workshop or orientation at a time
+- **Session picker**: chooses the session (`?occurrence=<id>`; any day of a multi-day series selects the series) or **All sessions** (`?occurrence=all`). Each option shows the date, the day count for a series, the number of distinct registered users, and whether it was cancelled. Opening the page with no choice lands on the session that most recently started (so today's orientation is the default once it begins), else the next upcoming one; cancelled sessions are picked only when nothing else exists. A workshop with no sessions says so instead of showing the picker
 - **Result filter**: show only passed / failed / pending / cancelled registrations
 - **Date filter**: filter by occurrence date — e.g. select a date to see everyone who attended an orientation session that day, then use "Pass All" to pass the whole cohort
 - **Sort**: last name (A–Z), first name (A–Z), registration date, or occurrence date(s); direction toggleable
 - Multi-day workshops group all days per user into one expandable row; per-day results shown on expand; all filters operate on the group's effective result (e.g. a user is "passed" only when all days pass)
 - Works identically for orientation and regular workshop types, single-day and multi-day, with or without price variations
-- **Cancel Registration** (kebab menu ⋮ per row): admin can cancel any individual user's registration regardless of result state (pending/passed/failed); multi-day cancels all sessions together; sends `sendAdminWorkshopCancellationEmail` to the user; creates `WorkshopCancelledRegistration` record with `cancelledByAdmin: true` (always shows as refund-eligible in Cancelled Events)
+- **Cancel Registration** (kebab menu ⋮ per row): admin can cancel any individual user's registration regardless of result state (pending/passed/failed); multi-day cancels all sessions together; sends `sendAdminWorkshopCancellationEmail` to the user; creates `WorkshopCancelledRegistration` record with `cancelledByAdmin: true` (always shows as refund-eligible in Cancelled Events). Cancel and Move submit through a `useFetcher`, so a refusal reaches the page: Cancel shows a red banner (an already cancelled registration says so, and the list refreshes), Move keeps its dialog open with the server's reason. A success shows a green confirmation ("Registration cancelled. A cancellation email was sent to the member." or "Moved to <date>. The member was emailed.")
+- **Add attendees**: records people who attended the selected session without registering (see Workflow 10B). Shown only when one session is selected, not under All sessions; disabled with a hint ("Attendance can be recorded from this session's last day onward." or "Attendance cannot be recorded on a cancelled session.") until the session qualifies
+- **Added by admin** tag: shown next to the first name of a row an admin recorded. Its kebab menu offers **Remove (added by mistake)** instead of Cancel Registration, which deletes the rows without an email or a `WorkshopCancelledRegistration` record
 - **Move Registration** (`actionType: "moveRegistration"` → `moveUserWorkshopRegistration()`): admin moves a user from one occurrence of the workshop to another. Rejected unless the target occurrence belongs to the same workshop, has status `active`, is single-day (`connectId` is null), is not already actively booked by that user, and has remaining capacity — including capacity on the price variation the user originally chose. The registration retains its price variation, and `sendAdminWorkshopMoveEmail` notifies the user of the old and new dates
-- **Mark results**: individual pass/fail/pending via `updateRegistrationResult()`, or bulk "Pass All" via `updateMultipleRegistrations()` — both handled by the action in `app/routes/dashboard/admindashboardlayout.tsx`
+- **Mark results**: the per-row result dropdown and **Pass All** post to this page's own action (`actionType` `updateResults` / `passAll`) and refresh in place rather than reloading. The action only touches registrations belonging to this workshop, Pass All only `pending` ones, and both go through `updateMultipleRegistrations()`. A failed save shows a red banner and puts every dropdown back to its saved value. For an orientation, each affected member's role level is recomputed with the shared rule and their Brivo door access synced when it changes.
+- **All registrations** (`/dashboard/admin/workshop/users`, `alluserworkshop.tsx`, linked as **View all registrations** on View Users): every registration across all workshops, filtered, sorted and paged on the server, 50 per page (`getRegistrationsPage()`, filters parsed by the client-safe `app/utils/registration-filters.ts` and kept in the URL). Filters: workshop type, result, first/last name (every word must match), workshop name, and a session date range on the business calendar. Sort defaults to newest session first. Each workshop name links to that session's View Users. Result changes save in place through the page's own action (`actionType` `updateResult`). **Pass All** shows how many pending rows match the filters and passes only those, on every page: the server re-reads the filters and finds them with `getPendingRegistrationIds()`, so failed and cancelled rows are never changed. Both go through `updateMultipleRegistrations()`, so orientation levels are recomputed
 
 **Key Files:**
 - `app/utils/occurrences.ts` - `setOccurrenceDateField()`, `sortOccurrencesByStart()`, `isEndBeforeStart()` — the occurrence date rules, shared by all three date editors
@@ -209,7 +220,12 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - `app/models/workshop.server.ts` - Workshop CRUD, occurrence management, registration; `cancelUserWorkshopRegistration` and `cancelMultiDayWorkshopRegistration` accept optional `cancelledByAdmin` param (default `false`)
 - `app/models/payment.server.ts` - Workshop payment and refund processing
 - `app/routes/dashboard/workshops.tsx` - Workshop browsing and registration
-- `app/routes/dashboard/userworkshop.tsx` - Per-workshop registrations list with result/date filters, sort, and admin cancel action
+- `app/routes/dashboard/userworkshop.tsx` - Per-workshop registrations list with the session picker, result/date filters, sort, result marking, and admin cancel and move actions
+- `app/utils/workshop-sessions.ts` - `groupOccurrencesIntoSessions()`, `pickDefaultSession()`, `resolveSelectedSession()` for the session picker, and `canRecordAttendance()` (client-safe)
+- `app/routes/dashboard/alluserworkshop.tsx` - All registrations across every workshop, paged and filtered on the server, with in-place result changes and pending-only Pass All
+- `app/utils/registration-filters.ts` - `parseRegistrationFilters()` and `registrationFiltersToParams()`, the all registrations URL filters (client-safe)
+- `app/models/admin-attendees.server.ts` - `previewAdminAttendees()`, `addAdminAttendees()`, `removeAdminAddedRegistrations()` for admin-recorded attendance
+- `app/components/ui/Dashboard/AddAttendeesDialog.tsx` - The Add attendees / Record a workshop dialog, shared by View Users and the Admin Settings users table
 
 ### 6. Equipment Booking System
 
@@ -242,9 +258,18 @@ Every time a person reads or types is on one fixed business clock, UTC-6 all yea
 - Slots freed for rebooking
 - Cancellation record created in `EquipmentCancelledBooking`
 
+**Admin: All Equipment Bookings (`/dashboard/allequipmentbooking`):**
+- Admin only (403 otherwise); reached from the **All bookings** button on `/dashboard/equipments`, which only admins see
+- A dated table with one row per booking: date, time, machine, who booked it (name and email, or "Reserved for workshop: <name>" for a workshop's slots) and status (Booked, Reserved or Cancelled). Free slots are not listed
+- Opens on today through the next 14 days on the business calendar. Filters: a From/to date range (the last day inclusive), one machine, and **Show cancelled** (cancelled bookings are hidden by default). **Back to the next 14 days** returns to the default view. Filters live in the URL (`?from`, `to`, `equipment`, `cancelled=1`, `page`) and any change returns to page 1
+- Paged on the server, 50 per page, earliest slot first (`getEquipmentBookingsPage()`); a page number past the end shows the last page
+- **Machines** section at the top: each machine's availability with an Enable or Disable button (`toggleEquipmentAvailability()`, unchanged)
+
 **Key Files:**
-- `app/models/equipment.server.ts` - Equipment CRUD, booking, prerequisites
+- `app/models/equipment.server.ts` - Equipment CRUD, booking, prerequisites; `getEquipmentBookingsPage()` and `getEquipmentAvailabilityList()` for the admin bookings table
 - `app/models/payment.server.ts` - Equipment payment and refund processing
+- `app/routes/dashboard/allequipmentbooking.tsx` - Admin all equipment bookings table and machine Enable/Disable
+- `app/utils/equipment-booking-filters.ts` - `parseEquipmentBookingFilters()`, `equipmentBookingFiltersToParams()` and `defaultBookingWindow()` (client-safe)
 - `app/routes/dashboard/equipmentbooking.tsx` - Booking interface (route `/dashboard/equipmentbooking/:id`)
 
 ### 7. Payment Processing
@@ -362,12 +387,12 @@ Note there is no separate "General", "Google Calendar", or "Brivo" tab — GST l
 - User sync status display and retry functionality
 - Integration status indicator (shows if Brivo credentials are configured)
 
-**All Users Page (`/dashboard/admin/users`):**
-- Columns are First Name, Last Name, Email, Phone Number, Legal Guardian, Training Card User Number, Role Level
-- **Legal Guardian** shows the name given at registration by a 14 to 17 year old, and a dash for everyone else. It is the fallback for the front desk waiver list if the notification email is lost
-
-**User Management Table (Admin Settings → User Settings tab):**
-- Lists all registered users with columns: First Name, Last Name, Training Card User Number, Email, Phone Number, Role Level, Admin Status, Membership, Door Access
+**User Management Table (Admin Settings → User Settings tab, `/dashboard/admin/settings?tab=users`):**
+- The old All Users page (`/dashboard/admin/users`) was removed; its URL redirects here. Its **Legal Guardian** column moved across: it shows the name given at registration by a 14 to 17 year old, and a dash for everyone else, as the front desk's fallback if the notification email is lost
+- Lists all registered users with columns: First Name, Last Name, Email, Phone Number, Legal Guardian, Emergency Contact Name, Emergency Contact Phone, Emergency Contact Email, Orientation History, Waiver, Role Level, Admin Status, Membership, Door Access
+- Rows come from `getAllUsersWithVolunteerStatus()`, which selects only the fields shown and never the waiver or password
+- **Orientation History**: the user's passed orientation sessions with their dates ("None" if there are none). **View all (n)** opens a popover listing every orientation session the user registered for, newest first, with its result: Passed, Failed, Cancelled, Registered (pending and not started yet) or Pending result (pending and already started). A multi-day series is one entry with a date range; cancelled days are ignored unless every day is cancelled, then any failed day fails it and all passed passes it. Built by `buildOrientationHistory()` in `app/utils/orientation-history.ts` (client-safe). An entry an admin recorded carries an **Added by admin** tag (from `UserWorkshop.addedByAdminId`). Each cell ends with a **Record a workshop** link that opens the attendance dialog for that member: choose a workshop or orientation (orientations listed first), then one of its sessions; only sessions attendance can be recorded on are listed (see Workflow 10B)
+- **Waiver**: **View waiver** opens the member's signed waiver PDF in a new tab via `/dashboard/admin/users/:userId/waiver`, or "No waiver on file" when there is none. Presence comes from `getUserIdsWithWaiver()`, which checks the start of `User.waiverSignature` in SQL so no PDF is loaded for the table. The viewer is admin only (403 otherwise), returns 404 for an unknown user or a missing or placeholder waiver and 500 if the waiver cannot be decrypted, is never cached (`Cache-Control: private, no-store`), and logs every view
 - **Admin Status filter**: show only Admins or non-admins
 - **Role Level filter**: filter to users at specific role level(s) (1, 2, 3, or 4); each option shows the live count of users at that level
 - **Membership filter**: filter by paid subscription status — three mutually exclusive categories:
@@ -433,14 +458,16 @@ Note there is no separate "General", "Google Calendar", or "Brivo" tab — GST l
 **Integration Points:**
 The `syncUserDoorAccess()` function is automatically called when:
 - New membership subscription is registered (`registerMembershipSubscription()`)
-- A membership plan is deleted (`deleteMembershipPlan()`) — resyncs every affected member
+- A membership plan is deleted (`deleteMembershipPlan()`), which resyncs every affected member, although a plan anyone has held can no longer be deleted
+- An orientation result change moves a member's role level (`recomputeUserRoleLevel()`, called by `updateRegistrationResult()` and `updateMultipleRegistrations()`)
+- An admin records or removes attendance (`recomputeUserRoleLevel()`, called by `addAdminAttendees()` and `removeAdminAddedRegistrations()`)
 - Membership is cancelled (`cancelMembership()`)
 - User role level is updated (`updateUserRole()`)
 - User `allowLevel4` flag is updated (`updateUserAllowLevel()`)
 - Admin revokes membership (`revokeUserMembershipByAdmin()`)
 - Admin unrevokes membership (`unrevokeUserMembershipByAdmin()`)
 - Automated billing cron updates role levels (`startMonthlyMembershipCheck()`)
-- Role level sync cron corrects any incorrect levels every 15 seconds (`startRoleLevelSyncCron()`)
+- Role level sync cron corrects any incorrect levels every 15 seconds (`startRoleLevelSyncCron()`; not run in production)
 - Membership refund is processed (`refundMembershipSubscription()`)
 
 **Error Handling:**
@@ -751,6 +778,17 @@ Cancellation and refund are two separate steps. Cancelling never calls Stripe an
 
 **Note:** Multi-day cancellation marks every occurrence in the series cancelled but creates a single audit record, since the whole series shares one payment intent.
 
+### Workflow 10B: Admin Records Attendance
+
+For people who attended a session they never registered for, such as a group orientation. Nothing is charged and no email is sent.
+
+1. Admin starts from either **Add attendees** on View Users (session fixed; search people by name or email, at least 2 characters, every word must match) or **Record a workshop** in the Orientation History cell of Admin Settings → User Settings (person fixed; pick a workshop, then a session)
+2. The session must qualify (`canRecordAttendance()`): no day of it cancelled, and its last day today or earlier on the business calendar. A same-day session qualifies before it starts. The page and the server apply the same rule
+3. **Review** calls `/api/admin/attendees` with `intent` `preview` (`previewAdminAttendees()`), which writes nothing and shows per person what will happen: recorded as passed, a pending, cancelled or failed registration switched to passed, or already passed (no change). It warns, without blocking, when the session would go over capacity, the person already passed this workshop on another date, or they have not passed a prerequisite
+4. **Confirm and record** posts `intent` `add` (`addAdminAttendees()`). In one transaction, every day of the session gets a row: new rows are `result` `passed` with no payment, no price variation and `addedByAdminId` set to the admin; existing rows are switched to `passed`, keep their payment and are not marked admin-added. At most 200 people per request
+5. Each changed member's role level is recomputed with `recomputeUserRoleLevel()`, which syncs Brivo when the level changes, since production does not run the role sync cron
+6. To undo a mistake, the row menu's **Remove (added by mistake)** posts `intent` `remove` (`removeAdminAddedRegistrations()`), which deletes only admin-added rows of that workshop and recomputes the levels. If any requested row is a member's own registration the whole request is refused
+
 ### Workflow 11: Equipment Booking (Single Slot)
 
 1. User browses equipment in `/dashboard/equipments`
@@ -834,7 +872,7 @@ As with workshops, cancellation and refund are two separate steps. Cancelling ne
 - If active membership exists (standard plan): Level 3
 - If no active membership but orientation completed: Level 2
 - If no orientation completed: Level 1
-- A separate role level sync cron (`startRoleLevelSyncCron()`) runs every 15 seconds to catch and correct any drift
+- A separate role level sync cron (`startRoleLevelSyncCron()`) runs every 15 seconds to catch and correct any drift (development only; production does not run it, see Background Jobs)
 
 ### Workflow 15: Google Calendar Integration (Optional)
 
@@ -845,7 +883,7 @@ As with workshops, cancellation and refund are two separate steps. Cancelling ne
 4. Admin grants calendar access
 5. Refresh token received and encrypted
 6. Token stored in `AdminSettings` (key: `google_oauth_refresh_token_enc`)
-7. Admin selects target calendar from dropdown
+7. Admin selects target calendar from dropdown. The list is fetched from Google when the Integrations tab opens (`/api/google-calendar/calendars`, admin-only), so the rest of Admin Settings does not wait on Google; "Loading calendars from Google..." shows until it arrives, and a Google failure shows an error under the dropdown
 8. Calendar ID stored in `AdminSettings` (key: `google_calendar_id`)
 
 **Event Creation:**
@@ -984,7 +1022,7 @@ Every implementation then follows **implement → test → verify end to end**. 
 1. Implement the feature
 2. Add test files under `tests/` and make them pass
 3. Verify end to end in a real browser via the Playwright MCP server
-4. `npm test` — the suite must stay fully green (**71 suites / 1028 tests**)
+4. `npm test` — the suite must stay fully green (**94 suites / 1251 tests**)
 5. `npm run typecheck`
 
 **Change to existing functionality** — assume this whenever an existing function, route, query, or schema field is edited, since the existing tests encode the old behaviour
@@ -1130,6 +1168,21 @@ The acceptance criteria are organized into three categories:
 | - | Workshop Registration Cutoff (server-side) | All four workshop URL shapes accepted by the `payment.tsx` loader — single occurrence, single + variation, multi-day, multi-day + variation — redirect away once `Workshop.registrationCutoff` has passed, and still load while registration is open; a cutoff of `0` means no restriction | `tests/routes/dashboard/payment.cutoff.test.ts` |
 | - | Role Level Sync (Cron) | Registered every 15 seconds (`*/15 * * * * *`); recomputes `roleLevel` from passed orientations, memberships in active/ending/cancelled, the plan's `needAdminPermission`, and `allowLevel4`; promotes and demotes, resyncs door access on every correction, writes nothing when the stored level is already right, and swallows database errors | `tests/models/user.rolelevel.test.ts` |
 | - | Workshop Occurrence Status (Interval) | One pass at startup, then every second (`setInterval`, 1000 ms); flips `active` occurrences whose `startDate` has passed to `past`, leaves upcoming ones and an occurrence starting exactly now alone, and rethrows database failures rather than swallowing them | `tests/models/workshop.occurrence-status.test.ts` |
+| - | Shared Role Level Rule | `deriveRoleLevel()` across the AND chain; `ROLE_LEVEL_USER_SELECT` counts only passed orientations (case-insensitive) and memberships in `active`, `ending` or `cancelled`, and never selects the waiver or password | `tests/utils/role-level-rules.test.ts` |
+| - | Role Level Recompute | `recomputeUserRoleLevel()` loads with the shared select, saves a changed level and syncs door access, writes nothing when the level is right, returns null for a missing user; orientation result changes call it for each affected user | `tests/models/role-level.server.test.ts`, `tests/models/workshop.registration.test.ts` |
+| - | View Users Sessions | Occurrences grouped into sessions (a series is one), distinct registered users counted, cancelled only when every day is; the default is the most recently started session, else the next upcoming, cancelled last; `?occurrence=` resolves any day of a series and falls back for an unknown id | `tests/utils/workshop-sessions.test.ts`, `tests/routes/dashboard/userworkshop.test.ts` |
+| - | Admin-Recorded Attendance | Only sessions with no day cancelled and whose last day is today or earlier on the business calendar qualify (judged on the business clock, not UTC); a series needs its last day; 1 to 200 people; pending, cancelled and failed rows switch to passed without being marked admin-added, new rows are passed and admin-added, a series is recorded on every day, someone passed on every day is left alone; capacity, earlier passes and missing prerequisites only warn; levels recomputed; remove deletes only admin-added rows and refuses a member's own | `tests/models/admin-attendees.test.ts`, `tests/utils/workshop-sessions.test.ts` |
+| - | Admin Attendees API | Anonymous and non-admin users get 403 on search and changes; search needs 2 characters, matches every word against names and email, 20 results; preview and add use the signed-in admin's id; a refused request returns the model's message and any other failure a safe generic one | `tests/routes/api/admin-attendees.test.ts` |
+| - | View Users Results Action | Only this workshop's registrations are updated; Pass All touches `pending` rows only; malformed ids and non-admins are refused; a failed update is reported; Cancel and Move report refusals and success | `tests/routes/dashboard/userworkshop.test.ts` |
+| - | All Registrations | Filters parsed from the URL with safe defaults; every name word must match; session dates bounded on the business calendar; 50 per page, clamped to the last page; Pass All passes only `pending` rows matching the filters, found on the server; results save in place; non-admins refused | `tests/utils/registration-filters.test.ts`, `tests/models/workshop.registrations-page.test.ts`, `tests/routes/dashboard/alluserworkshop.test.ts` |
+| - | All Equipment Bookings | Default window is today to 14 days ahead on the business calendar; bad values fall back; cancelled bookings hidden unless asked; machine filter; 50 per page; no whole user row selected; Enable/Disable unchanged; non-admins refused | `tests/utils/equipment-booking-filters.test.ts`, `tests/models/equipment.bookings-page.test.ts`, `tests/routes/dashboard/allequipmentbooking.test.ts` |
+| - | Narrow Payloads | View Users queries select no waiver or password and can be limited to one session; membership pages read only the access summary; the profile returns document flags; the public workshop page and the payment page carry no other members' registrations; the admin dashboard loader no longer loads every registration | `tests/models/workshop.view-users.test.ts`, `tests/models/user.access-summary.test.ts`, `tests/models/profile.details.test.ts`, `tests/routes/dashboard/workshopdetails.payload.test.ts`, `tests/routes/dashboard/payment.cutoff.test.ts`, `tests/routes/dashboard/admindashboard.auth.test.ts` |
+| - | Membership Plan Deletion Guard | A plan nobody has held deletes; any membership (inactive included) or signed agreement blocks it with nothing deleted; members are counted once across both; the action checks confirmation first and explains the refusal | `tests/models/membership.plan-delete.test.ts`, `tests/routes/dashboard/memberships.plan-delete.test.ts` |
+| - | Google Calendar List | The calendar list route returns id and summary, an empty list when Google is not connected, and an explanation instead of an error when Google fails | `tests/routes/api/google-calendar.calendars.test.ts` |
+| - | Bounded Equipment Queries | `getAllEquipment()` counts slots in the database; `getEquipmentSlotsWithStatus()` loads only slots in the visible window from today's business midnight and reads the visibility setting once | `tests/models/equipment.basic.test.ts`, `tests/models/equipment.slots.test.ts` |
+| - | Admin Users Table | `getAllUsersWithVolunteerStatus()` selects emergency contacts and only orientation registrations, never the waiver or password, and adds `hasWaiver` and the grouped `orientationHistory`; `getUserIdsWithWaiver()` decides in SQL from the start of the column | `tests/models/user.admin-list.test.ts` |
+| - | Orientation History | One entry per session with a series collapsed to one; failed beats passed, cancelled only when every day is; pending is Registered before the start and Pending result after; newest first | `tests/utils/orientation-history.test.ts` |
+| - | Admin Waiver Viewer | Non-admins get 403 before any waiver is read; the PDF is served inline, uncached, with a safe filename and the view logged; no, empty or placeholder waiver, an unknown user and a non-numeric id get 404; a decryption failure gets 500; `/dashboard/admin/users` redirects to `?tab=users` | `tests/routes/dashboard/adminuserwaiver.test.ts` |
 | - | Background Job Startup | `entry.server.ts` starts all three jobs — membership billing, occurrence status, role level sync — and starts each exactly once per process; a repeat import hits the module cache instead of registering duplicate jobs | `tests/entry.server.test.ts` |
 
 ---
@@ -1303,8 +1356,10 @@ The following acceptance criteria should be manually tested by QA in the applica
 | ---- | **Admin Settings:** Workshop Cancelled Events | Go admin settings and cancelled events tab | Workshops that have been cancelled by the user should show up with the correct fields: Regular workshop with no price variation, | `NA` | `11/19/2025`
 | ---- | **Admin Settings:** Workshop Cancelled Events Eligible for Refund | Go admin settings and cancelled events tab | A cancellation is eligible for a full refund if the cancellation date is at least 48 hours before the workshop start time (for multi-day: before the earliest session). The UI always allows cancellation regardless of timing; refund eligibility is shown in the Cancelled Events tab | `NA` | `11/19/2025`
 | ---- | **Admin Settings:** Workshop Cancelled Events Resolved and Unresolved | Go admin settings and cancelled events tab | Workshop Cancelled Events that are resolved should go to the Resolved Workshop Cancelled Events and unresolved should go to Workshop Cancelled Events. These events should move depending on the Resolved checkbox | `NA` | `11/19/2025`
-| ---- | **Workshop Details:** Workshop of type Workshop View Users | Go to workshop details | In a workshop of type workshop, the View Users should just show all users registered for that workshop and their result (should auto default to passed; can also be cancelled) | `NA` | `11/19/2025`
-| ---- | **Workshop Details:** Workshop of type Orientation View Users | Go to workshop details | In a workshop of type orientation, the View Users should just show all users registered for that workshop and their result, it should be by default pending and admins can change users to passed individually or pass all | `NA` | `11/19/2025`
+| ---- | **Workshop Details:** Workshop of type Workshop View Users | Go to workshop details | In a workshop of type workshop, the View Users should just show all users registered for that workshop (after choosing All sessions in the Session dropdown) and their result (should auto default to passed; can also be cancelled) | `NA` | `11/19/2025`
+| ---- | **Workshop Details:** Workshop of type Orientation View Users | Go to workshop details | In a workshop of type orientation, the View Users should just show all users registered for that workshop (after choosing All sessions in the Session dropdown) and their result, it should be by default pending and admins can change users to passed individually or pass all | `NA` | `11/19/2025`
+| ---- | **Workshop Details:** View Users Add Attendees | Open View Users on a past or same-day session, click Add attendees, search two people, Review, then Confirm and record | Both are listed as passed with an Added by admin tag; a pending or failed registration of theirs becomes passed without the tag; a future session, or one with any day cancelled, shows the button disabled with a hint; under All sessions the button is hidden; over capacity, an earlier pass or a missing prerequisite shows an amber warning but still records; no email is sent | `tests/models/admin-attendees.test.ts` | `Not yet`
+| ---- | **Workshop Details:** View Users Remove Admin-Added Attendee | On a row tagged Added by admin, open the kebab menu and choose Remove (added by mistake) | The row disappears and the member's role level is recomputed; rows a member registered for themselves still show Cancel Registration instead | `tests/models/admin-attendees.test.ts` | `Not yet`
 | ---- | **Workshop Details:** Duplicate Workshop | Go to workshop details | When duplicating the workshop, it can only duplicate if the workshop is Multi-day and it copies absoutely everything except Workshop Dates | `NA` | `11/19/2025`
 | ---- | **Workshop Details:** Offer Again Workshop | Go to workshop details | Offer again only works for regular workshop. Offering a new workshop offering will not show any past dates from the past offering and in the edit workshop page, it will show the new offer number and adding any more dates in that edit workshop page will be of that new offer. In the workshop details page, it will still show any active days in the past offering. In the offer again page, it will the Most Recent Workshop Dates (Reference) section should show all dates from the most recent offering | `NA` | `11/19/2025`
 | ---- | **Workshop Details:** Regular Workshop and Multi-day Workshop with and without Price Variations UI | Go to workshop details | The UI for workshop details should reflect if it is dependent on if it is a regular workshop or multi-day workshop and if it has or does not have a workshop price variation | `NA` | `11/19/2025`
@@ -1393,6 +1448,7 @@ The following acceptance criteria should be manually tested by QA in the applica
 | ---- | **Admin Settings:** User Managment Revoke Level 4 | Go to admin settings | Be able to revoke level 4 for a user once they are level >= 3 | `NA` | `TODO/TOFIX`
 | ---- | **Admin Settings:** User Managment Admin Status | Go to admin settings | Be able to make or remove admins | `NA` | `12/05/2025`
 | ---- | **Admin Settings:** User Managment Membership Status | Go to admin settings | Be able to revoke a users membership and unrevoke them | `NA` | `12/05/2025`
+| ---- | **Admin Settings:** User Management Record a Workshop | Go to admin settings, Users tab, click Record a workshop in a member's Orientation History cell | Orientations are listed first; only sessions whose last day is today or earlier and that have no day cancelled are offered; after Review and Confirm the entry appears in Orientation History with an Added by admin tag and the role level updates | `tests/models/admin-attendees.test.ts` | `Not yet`
 | ---- | **Admin Settings:** Manage Al Volunteers | Go to admin settings | Be able to search a user by first or last name and give or revoke the user's volunteer status | `NA` | `12/05/2025`
 | ---- | **Admin Settings:** Manage Volunteer Hours Filters | Go to admin settings | Be able to fiter by user first name or last name, by status, and by filter from | `NA` | `12/05/2025`
 | ---- | **Admin Settings:** Manage Volunteer Hours Status Change | Go to admin settings | Admins can change a user's submitted volunteer hours' status | `NA` | `12/05/2025`
@@ -1611,7 +1667,9 @@ The following acceptance criteria should be manually tested by QA in the applica
 - `app/models/workshop.server.ts` - Workshop CRUD, occurrence management, registration
 - `app/models/equipment.server.ts` - Equipment CRUD, booking, prerequisites
 - `app/models/payment.server.ts` - Payment processing, refunds, Stripe integration
-- `app/models/user.server.ts` - User management, role assignment
+- `app/models/user.server.ts` - User management, role assignment, `getUserAccessSummary()`
+- `app/models/role-level.server.ts` - `recomputeUserRoleLevel()`: one user's level re-derived, saved, and door-synced on change
+- `app/models/admin-attendees.server.ts` - Admin-recorded attendance: preview, add, and remove admin-added rows
 - `app/models/profile.server.ts` - Profile data, volunteer tracking
 - `app/models/admin.server.ts` - Admin settings management
 - `app/models/access_card.server.ts` - Access card lookup and permission checks
@@ -1629,6 +1687,10 @@ The following acceptance criteria should be manually tested by QA in the applica
 - `app/utils/business-time.ts`, `app/utils/business-time-equipment.ts` - Business-clock date helpers and equipment grid keys (client-safe)
 - `app/utils/equipment-booking-rules.ts` - Level 3 hours, planned closures and the level 4 window, shared by the grid and the server
 - `app/utils/membership-rules.ts`, `app/utils/registration-cutoff.ts` - Billing-cycle pricing, admin-permission gate, registration cutoff
+- `app/utils/role-level-rules.ts` - `deriveRoleLevel()` and `ROLE_LEVEL_USER_SELECT`, the one definition of how a role level is earned
+- `app/utils/workshop-sessions.ts` - Session grouping, default selection, and `canRecordAttendance()` for the View Users page (client-safe)
+- `app/utils/orientation-history.ts` - `buildOrientationHistory()`, the per-user Orientation History in Admin Settings → User Settings (client-safe)
+- `app/utils/registration-filters.ts`, `app/utils/equipment-booking-filters.ts` - URL filters for the all registrations and all equipment bookings admin pages (client-safe)
 - `app/utils/email.server.ts` - Email composition and sending
 - `app/utils/db.server.ts` - Database singleton instance
 - `app/utils/googleCalendar.server.ts` - Google Calendar OAuth and event management
@@ -1640,10 +1702,12 @@ The following acceptance criteria should be manually tested by QA in the applica
 
 **Scripts:**
 - `scripts/reanchor-times.cjs` - Production repair tool: re-anchors future session and slot times when the business timezone's rule changes
+- `scripts/role-level-dry-run.ts` - Read-only production report of the role level and door access changes, and stale `active` sessions, that the two jobs production does not run would produce
+- `test-scripts/generate-bench-data.ts` - Production-scale data for a separate local database whose name contains `bench`, for measuring page load and payload size
 - `app/logging/logger.ts` - Winston logger (`logs/error.log`, `logs/all_logs.log`)
 
 **Server entry:**
-- `entry.server.ts` - Starts the three background jobs (role level sync, membership billing, workshop occurrence status)
+- `entry.server.ts` - Starts the three background jobs (role level sync, membership billing, workshop occurrence status). Production does not run it; its start script starts only membership billing
 
 **Database:**
 - `prisma/schema.prisma` - Database schema and model definitions

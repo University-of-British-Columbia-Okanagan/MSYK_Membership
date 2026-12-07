@@ -201,105 +201,135 @@ describe("workshop.server - Registration", () => {
     });
   });
 
+  // Levels come from the shared rule in app/utils/role-level-rules.ts, applied by
+  // recomputeUserRoleLevel(): the row the user.findUnique mock returns is what
+  // ROLE_LEVEL_USER_SELECT would load (passed orientations, current memberships).
+  const roleRow = (overrides: Record<string, unknown> = {}) => ({
+    id: 1,
+    roleLevel: 1,
+    allowLevel4: false,
+    userWorkshops: [{ id: 10 }],
+    userMemberships: [],
+    ...overrides,
+  });
+  const member = (needAdminPermission = false) => ({
+    membershipPlan: { needAdminPermission },
+  });
+
   describe("updateRegistrationResult", () => {
-    it("should update registration result and upgrade user roleLevel for passed orientation", async () => {
-      const mockRegistration = {
-        id: 1,
-        workshop: { type: "orientation" },
-        user: { id: 1, roleLevel: 1 },
-      };
-      const mockMembership = { userId: 1 };
+    const orientationReg = { id: 1, workshop: { type: "orientation" }, user: { id: 1 } };
 
-      db.userWorkshop.update.mockResolvedValue(mockRegistration);
-      db.userMembership.findFirst.mockResolvedValue(mockMembership);
-      db.user.update.mockResolvedValue({});
+    it("raises a passed orientation with a current membership to level 3 and syncs door access", async () => {
+      const { syncUserDoorAccess } = require("~/services/access-control-sync.server");
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(roleRow({ userMemberships: [member()] }));
 
       await updateRegistrationResult(1, "passed");
 
-      expect(db.user.update).toHaveBeenCalledWith({
-        where: { id: 1 },
-        data: { roleLevel: 3 },
-      });
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 3 } });
+      expect(syncUserDoorAccess).toHaveBeenCalledWith(1);
     });
 
-    it("should set user to roleLevel 2 for passed orientation without membership", async () => {
-      const mockRegistration = {
-        id: 1,
-        workshop: { type: "orientation" },
-        user: { id: 1, roleLevel: 1 },
-      };
-
-      db.userWorkshop.update.mockResolvedValue(mockRegistration);
-      db.userMembership.findFirst.mockResolvedValue(null);
-      db.user.update.mockResolvedValue({});
+    it("sets level 2 for a passed orientation without a membership", async () => {
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(roleRow());
 
       await updateRegistrationResult(1, "passed");
 
-      expect(db.user.update).toHaveBeenCalledWith({
-        where: { id: 1 },
-        data: { roleLevel: 2 },
-      });
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 2 } });
     });
 
-    it("should downgrade user roleLevel when orientation result is not passed", async () => {
-      const mockRegistration = {
-        id: 1,
-        workshop: { type: "orientation" },
-        user: { id: 1, roleLevel: 3 },
-      };
-
-      db.userWorkshop.update.mockResolvedValue(mockRegistration);
-      db.userWorkshop.count.mockResolvedValue(0);
-      db.user.update.mockResolvedValue({});
+    it("drops to level 1 when no orientation remains passed", async () => {
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(roleRow({ roleLevel: 3, userWorkshops: [] }));
 
       await updateRegistrationResult(1, "failed");
 
-      expect(db.userWorkshop.count).toHaveBeenCalled();
-      expect(db.user.update).toHaveBeenCalledWith({
-        where: { id: 1 },
-        data: { roleLevel: 1 },
-      });
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 1 } });
     });
 
-    it("should not change roleLevel for non-orientation workshops", async () => {
-      const mockRegistration = {
-        id: 1,
-        workshop: { type: "workshop" },
-        user: { id: 1, roleLevel: 3 },
-      };
+    it("only counts active, ending and cancelled memberships (an inactive one no longer gives level 3)", async () => {
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      // The query filters inactive memberships out, so the row arrives with none.
+      db.user.findUnique.mockResolvedValue(roleRow());
 
-      db.userWorkshop.update.mockResolvedValue(mockRegistration);
+      await updateRegistrationResult(1, "passed");
+
+      const select = db.user.findUnique.mock.calls[0][0].select;
+      expect(select.userMemberships.where).toEqual({
+        status: { in: ["active", "ending", "cancelled"] },
+      });
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 2 } });
+    });
+
+    it("grants level 4 with an admin-permission plan and allowLevel4", async () => {
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(
+        roleRow({ roleLevel: 2, allowLevel4: true, userMemberships: [member(true)] })
+      );
+
+      await updateRegistrationResult(1, "passed");
+
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 4 } });
+    });
+
+    it("writes nothing and skips the door sync when the level is already right", async () => {
+      const { syncUserDoorAccess } = require("~/services/access-control-sync.server");
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(roleRow({ roleLevel: 2 }));
 
       await updateRegistrationResult(1, "passed");
 
       expect(db.user.update).not.toHaveBeenCalled();
+      expect(syncUserDoorAccess).not.toHaveBeenCalled();
+    });
+
+    it("does not touch the level for non-orientation workshops", async () => {
+      db.userWorkshop.update.mockResolvedValue({
+        id: 1,
+        workshop: { type: "workshop" },
+        user: { id: 1 },
+      });
+
+      await updateRegistrationResult(1, "passed");
+
+      expect(db.user.findUnique).not.toHaveBeenCalled();
+      expect(db.user.update).not.toHaveBeenCalled();
+    });
+
+    it("never loads the full user row (waiver, password)", async () => {
+      db.userWorkshop.update.mockResolvedValue(orientationReg);
+      db.user.findUnique.mockResolvedValue(roleRow({ roleLevel: 2 }));
+
+      await updateRegistrationResult(1, "passed");
+
+      const include = db.userWorkshop.update.mock.calls[0][0].include;
+      expect(include.user).toEqual({
+        select: { id: true, firstName: true, lastName: true, email: true, roleLevel: true },
+      });
     });
   });
 
   describe("updateMultipleRegistrations", () => {
-    it("should update multiple registrations and adjust role levels", async () => {
-      const mockRegistrations = [
-        {
-          id: 1,
-          userId: 1,
-          user: { id: 1, roleLevel: 1 },
-          workshop: { type: "orientation" },
-        },
-      ];
+    it("updates every registration and recomputes each orientation user once", async () => {
+      db.userWorkshop.updateMany.mockResolvedValue({ count: 3 });
+      db.userWorkshop.findMany.mockResolvedValue([
+        { userId: 1, workshop: { type: "orientation" } },
+        { userId: 1, workshop: { type: "orientation" } },
+        { userId: 2, workshop: { type: "workshop" } },
+      ]);
+      db.user.findUnique.mockResolvedValue(roleRow());
 
-      db.userWorkshop.updateMany.mockResolvedValue({ count: 1 });
-      db.userWorkshop.findMany.mockResolvedValue(mockRegistrations);
-      db.userWorkshop.count.mockResolvedValue(1);
-      db.userMembership.findFirst.mockResolvedValue(null);
-      db.user.update.mockResolvedValue({});
+      const result = await updateMultipleRegistrations([1, 2, 3], "passed");
 
-      await updateMultipleRegistrations([1], "passed");
-
+      expect(result).toEqual({ count: 3 });
       expect(db.userWorkshop.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: [1] } },
+        where: { id: { in: [1, 2, 3] } },
         data: { result: "passed" },
       });
-      expect(db.user.update).toHaveBeenCalled();
+      expect(db.user.findUnique).toHaveBeenCalledTimes(1);
+      expect(db.user.findUnique.mock.calls[0][0].where).toEqual({ id: 1 });
+      expect(db.user.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { roleLevel: 2 } });
     });
   });
 

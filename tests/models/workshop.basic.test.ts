@@ -38,13 +38,8 @@ describe("workshop.server - Basic Operations", () => {
       const mockWorkshops = [
         createMockWorkshop({
           occurrences: [
-            createMockOccurrence({
-              userWorkshops: [
-                { id: 1, userId: 1, result: "passed" },
-                { id: 2, userId: 2, result: "passed" },
-                { id: 3, userId: 3, result: "cancelled" },
-              ],
-            }),
+            // The database counts non-cancelled registrations; rows are never loaded.
+            createMockOccurrence({ _count: { userWorkshops: 2 } }),
           ],
         }),
       ];
@@ -56,6 +51,12 @@ describe("workshop.server - Basic Operations", () => {
       expect(result).toHaveLength(1);
       expect(result[0].status).toBe("active");
       expect(result[0].occurrences[0].registrationCount).toBe(2);
+      expect(result[0].occurrences[0]).not.toHaveProperty("_count");
+      expect(db.workshop.findMany.mock.calls[0][0].include.occurrences.include).toEqual({
+        _count: {
+          select: { userWorkshops: { where: { result: { not: "cancelled" } } } },
+        },
+      });
     });
 
     it("should calculate display price from price variations", async () => {

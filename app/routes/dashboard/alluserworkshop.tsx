@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { Outlet } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { Outlet, Link, useFetcher, useSearchParams } from "react-router-dom";
 import AppSidebar from "~/components/ui/Dashboard/AppSidebar";
 import AdminAppSidebar from "~/components/ui/Dashboard/AdminAppSidebar";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -8,6 +8,7 @@ import { useLoaderData, redirect } from "react-router";
 import { logger } from "~/logging/logger";
 import { FiSearch } from "react-icons/fi";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectTrigger,
@@ -19,26 +20,19 @@ import {
   ShadTable,
   type ColumnDefinition,
 } from "~/components/ui/Dashboard/ShadTable";
-import { getAllRegistrations } from "~/models/workshop.server";
+import {
+  getRegistrationsPage,
+  getPendingRegistrationIds,
+  updateMultipleRegistrations,
+} from "~/models/workshop.server";
 import { ConfirmButton } from "~/components/ui/Dashboard/ConfirmButton";
 import { formatBusinessDateTime } from "~/utils/business-time";
-
-interface LoaderData {
-  roleUser: {
-    roleId: number;
-    roleName: string;
-    userId: number;
-  };
-  registrations: Array<{
-    id: number;
-    result: string;
-    date: string | Date;
-    status: string;
-    user: { id: number; firstName: string; lastName: string };
-    occurrence: { startDate: string; endDate: string } | null;
-    workshop: { name: string; type: string };
-  }>;
-}
+import {
+  REGISTRATIONS_PAGE_SIZE,
+  parseRegistrationFilters,
+  registrationFiltersToParams,
+  type RegistrationFilters,
+} from "~/utils/registration-filters";
 
 export async function loader({ request }: { request: Request }) {
   const roleUser = await getRoleUser(request);
@@ -51,74 +45,141 @@ export async function loader({ request }: { request: Request }) {
     return redirect("/dashboard/user");
   }
 
-  const registrations = await getAllRegistrations();
-  return { roleUser, registrations };
+  // Filtered, sorted and paged in the database; this page used to load every
+  // registration ever made and filter in the browser.
+  const filters = parseRegistrationFilters(new URL(request.url).searchParams);
+  const data = await getRegistrationsPage(filters);
+  return { roleUser, filters, ...data };
 }
 
+export async function action({ request }: { request: Request }) {
+  const roleUser = await getRoleUser(request);
+  if (!roleUser?.userId) return redirect("/login");
+  if (roleUser.roleName.toLowerCase() !== "admin") return redirect("/dashboard/user");
+
+  const formData = await request.formData();
+  const actionType = String(formData.get("actionType"));
+
+  try {
+    if (actionType === "updateResult") {
+      const registrationId = Number(formData.get("registrationId"));
+      const newResult = String(formData.get("newResult"));
+      if (!Number.isInteger(registrationId) || !["passed", "failed", "pending"].includes(newResult)) {
+        return { error: "Invalid result" };
+      }
+      await updateMultipleRegistrations([registrationId], newResult);
+      logger.info(
+        `Admin ${roleUser.userId} set registration ${registrationId} to ${newResult} from all registrations`,
+        { url: request.url }
+      );
+      return { success: true, updated: 1 };
+    }
+
+    if (actionType === "passAll") {
+      // The server re-reads the filters and finds the pending rows itself, so
+      // Pass All never touches failed or cancelled rows, whatever is posted.
+      const filters = parseRegistrationFilters(new URLSearchParams(String(formData.get("query") ?? "")));
+      const ids = await getPendingRegistrationIds(filters);
+      if (ids.length > 0) await updateMultipleRegistrations(ids, "passed");
+      logger.info(
+        `Admin ${roleUser.userId} passed ${ids.length} pending registration(s) from all registrations`,
+        { registrationIds: ids, url: request.url }
+      );
+      return { success: true, updated: ids.length, passAll: true };
+    }
+  } catch (error) {
+    logger.error(`All registrations ${actionType} failed: ${error}`, { url: request.url });
+    return { error: "Failed to update results. Nothing was changed." };
+  }
+
+  return { error: "Unknown action" };
+}
+
+type LoaderData = Awaited<ReturnType<typeof getRegistrationsPage>> & {
+  roleUser: { roleId: number; roleName: string; userId: number };
+  filters: RegistrationFilters;
+};
+type RegistrationRow = LoaderData["rows"][number];
+
+const TYPE_LABELS: Record<RegistrationFilters["type"], string> = {
+  all: "All Types",
+  orientation: "Orientation",
+  workshop: "Workshop",
+};
+const RESULT_LABELS: Record<RegistrationFilters["result"], string> = {
+  all: "All Results",
+  passed: "Passed",
+  failed: "Failed",
+  pending: "Pending",
+  cancelled: "Cancelled",
+};
+const SORT_LABELS: Record<RegistrationFilters["sort"], string> = {
+  newest: "Newest session first",
+  oldest: "Oldest session first",
+  lastName: "Last Name (A–Z)",
+  firstName: "First Name (A–Z)",
+  registered: "Most recently registered",
+};
+
 export default function AllUserWorkshop() {
-  const { roleUser, registrations } = useLoaderData<LoaderData>();
+  const { roleUser, filters, rows, total, pendingCount, page, pageCount } =
+    useLoaderData() as unknown as LoaderData;
+  const [, setSearchParams] = useSearchParams();
 
   const isAdmin =
     roleUser &&
     roleUser.roleId === 2 &&
     roleUser.roleName.toLowerCase() === "admin";
 
-  // Filtering states
-  const [workshopTypeFilter, setWorkshopTypeFilter] = useState<string>("all");
-  const [searchUser, setSearchUser] = useState<string>(""); // Filter by first/last name
-  const [searchWorkshop, setSearchWorkshop] = useState<string>(""); // Filter by workshop name
-
-  // Compute unique workshop types from registrations
-  const workshopTypes = useMemo(() => {
-    const types = new Set(registrations.map((reg) => reg.workshop.type));
-    return ["all", ...types];
-  }, [registrations]);
-
-  // Filter registrations based on workshop type, user name, and workshop name
-  const filteredRegistrations = useMemo(() => {
-    return registrations.filter((reg) => {
-      const matchesType =
-        workshopTypeFilter === "all" ||
-        reg.workshop.type.toLowerCase() === workshopTypeFilter.toLowerCase();
-      const matchesUser =
-        searchUser === "" ||
-        (reg.user.firstName &&
-          reg.user.firstName
-            .toLowerCase()
-            .includes(searchUser.toLowerCase())) ||
-        (reg.user.lastName &&
-          reg.user.lastName.toLowerCase().includes(searchUser.toLowerCase()));
-      const matchesWorkshop =
-        searchWorkshop === "" ||
-        (reg.workshop.name &&
-          reg.workshop.name
-            .toLowerCase()
-            .includes(searchWorkshop.toLowerCase()));
-      return matchesType && matchesUser && matchesWorkshop;
+  // Any filter change returns to page 1; replace keeps typing out of history.
+  const applyFilters = (changes: Partial<RegistrationFilters>, replace = false) =>
+    setSearchParams(registrationFiltersToParams({ ...filters, page: 1, ...changes }), {
+      replace,
+      preventScrollReset: true,
     });
-  }, [registrations, workshopTypeFilter, searchUser, searchWorkshop]);
 
-  // Sort the filtered registrations by user.id in ascending order
-  const sortedRegistrations = useMemo(() => {
-    return filteredRegistrations.slice().sort((a, b) => a.user.id - b.user.id);
-  }, [filteredRegistrations]);
+  // Text boxes update the URL shortly after typing stops, not on every key.
+  const [nameInput, setNameInput] = useState(filters.name);
+  const [workshopInput, setWorkshopInput] = useState(filters.workshop);
+  useEffect(() => setNameInput(filters.name), [filters.name]);
+  useEffect(() => setWorkshopInput(filters.workshop), [filters.workshop]);
+  useEffect(() => {
+    if (nameInput.trim() === filters.name && workshopInput.trim() === filters.workshop) return;
+    const handle = setTimeout(
+      () => applyFilters({ name: nameInput.trim(), workshop: workshopInput.trim() }, true),
+      300
+    );
+    return () => clearTimeout(handle);
+  }, [nameInput, workshopInput]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "Pass All" action handler – marks all filtered registrations as passed.
-  const handlePassAll = async () => {
-    const registrationIds = sortedRegistrations.map((reg) => reg.id);
-    if (registrationIds.length === 0) return;
-    const formData = new FormData();
-    formData.append("action", "passAll");
-    formData.append("registrationIds", JSON.stringify(registrationIds));
-    await fetch("/dashboard/admin", {
-      method: "POST",
-      body: formData,
-    });
-    window.location.reload();
+  const resultsFetcher = useFetcher<{ success?: boolean; updated?: number; passAll?: boolean; error?: string }>();
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  // Bumped on a failed save so every result dropdown re-reads its saved value.
+  const [resultsVersion, setResultsVersion] = useState(0);
+  useEffect(() => {
+    if (resultsFetcher.state !== "idle" || !resultsFetcher.data) return;
+    if (resultsFetcher.data.error) {
+      setError(resultsFetcher.data.error);
+      setResultsVersion((v) => v + 1);
+    } else if (resultsFetcher.data.passAll) {
+      const n = resultsFetcher.data.updated ?? 0;
+      setSuccess(`Marked ${n} pending registration${n === 1 ? "" : "s"} as passed.`);
+    }
+  }, [resultsFetcher.state, resultsFetcher.data]);
+
+  const submit = (fields: Record<string, string>) => {
+    setError(null);
+    setSuccess(null);
+    resultsFetcher.submit(fields, { method: "post" });
   };
 
-  // Define columns for the ShadTable
-  type RegistrationRow = LoaderData["registrations"][number];
+  const handlePassAll = () =>
+    submit({
+      actionType: "passAll",
+      query: registrationFiltersToParams(filters).toString(),
+    });
+
   const columns: ColumnDefinition<RegistrationRow>[] = [
     {
       header: "First Name",
@@ -130,7 +191,15 @@ export default function AllUserWorkshop() {
     },
     {
       header: "Workshop Name",
-      render: (reg) => reg.workshop.name,
+      render: (reg) => (
+        <Link
+          to={`/dashboard/admin/workshop/${reg.workshop.id}/users?occurrence=${reg.occurrence.id}`}
+          className="text-indigo-600 hover:underline"
+          title="Open this session's View Users page"
+        >
+          {reg.workshop.name}
+        </Link>
+      ),
     },
     {
       header: "Workshop Type",
@@ -139,23 +208,21 @@ export default function AllUserWorkshop() {
     {
       header: "Result",
       render: (reg) => {
-        if (reg.status === "Cancelled" || reg.result === "cancelled") {
+        if (reg.result === "cancelled") {
           return <span className="text-gray-500">Cancelled</span>;
         }
         if (reg.workshop.type.toLowerCase() === "orientation") {
           return (
             <Select
+              key={`${reg.id}-${reg.result}-${resultsVersion}`}
               defaultValue={reg.result}
-              onValueChange={(value) => {
-                const formData = new FormData();
-                formData.append("action", "updateRegistrationResult");
-                formData.append("registrationId", reg.id.toString());
-                formData.append("newResult", value);
-                fetch("/dashboard/admin", {
-                  method: "POST",
-                  body: formData,
-                }).then(() => window.location.reload());
-              }}
+              onValueChange={(value) =>
+                submit({
+                  actionType: "updateResult",
+                  registrationId: String(reg.id),
+                  newResult: value,
+                })
+              }
             >
               <SelectTrigger className="w-32">
                 <SelectValue placeholder="Select result" />
@@ -191,11 +258,15 @@ export default function AllUserWorkshop() {
     },
   ];
 
+  const firstShown = total === 0 ? 0 : (page - 1) * REGISTRATIONS_PAGE_SIZE + 1;
+  const lastShown = Math.min(page * REGISTRATIONS_PAGE_SIZE, total);
+  const hasFilters = registrationFiltersToParams({ ...filters, sort: "newest", page: 1 }).toString() !== "";
+
   return (
     <SidebarProvider>
       <div className="absolute inset-0 flex">
         {isAdmin ? <AdminAppSidebar /> : <AppSidebar />}
-        <main className="flex-grow p-6">
+        <main className="flex-grow p-6 overflow-auto">
           {/* Mobile Header with Sidebar Trigger */}
           <div className="flex items-center gap-4 mb-6 md:hidden">
             <SidebarTrigger />
@@ -205,65 +276,158 @@ export default function AllUserWorkshop() {
           <h1 className="text-2xl font-bold mb-4 hidden md:block">
             User Workshop Registrations
           </h1>
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
-            {/* Workshop Type Filter */}
-            <div className="flex items-center gap-2">
-              <Select
-                value={workshopTypeFilter}
-                onValueChange={setWorkshopTypeFilter}
-              >
-                <SelectTrigger className="w-[180px]">
-                  <SelectValue placeholder="Select workshop type" />
-                </SelectTrigger>
-                <SelectContent>
-                  {workshopTypes.map((type) => (
-                    <SelectItem key={type} value={type}>
-                      {type === "all"
-                        ? "All Types"
-                        : type === "orientation"
-                          ? "Orientation"
-                          : type === "workshop"
-                            ? "Workshop"
-                            : type}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {/* Search by First/Last Name */}
-            <div className="flex items-center gap-2">
-              <FiSearch className="text-gray-500" />
+
+          <div className="flex flex-wrap items-center gap-3 mb-4">
+            <Select
+              value={filters.type}
+              onValueChange={(v) => applyFilters({ type: v as RegistrationFilters["type"] })}
+            >
+              <SelectTrigger className="w-[160px]" aria-label="Workshop type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(TYPE_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={filters.result}
+              onValueChange={(v) => applyFilters({ result: v as RegistrationFilters["result"] })}
+            >
+              <SelectTrigger className="w-[150px]" aria-label="Result">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(RESULT_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <FiSearch className="text-gray-500 shrink-0" />
               <Input
                 placeholder="Search by first or last name"
-                value={searchUser}
-                onChange={(e) => setSearchUser(e.target.value)}
-                className="w-full md:w-64"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                className="w-full sm:w-56"
               />
             </div>
-            {/* Search by Workshop Name */}
-            <div className="flex items-center gap-2">
-              <FiSearch className="text-gray-500" />
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <FiSearch className="text-gray-500 shrink-0" />
               <Input
                 placeholder="Search by workshop name"
-                value={searchWorkshop}
-                onChange={(e) => setSearchWorkshop(e.target.value)}
-                className="w-full md:w-64"
+                value={workshopInput}
+                onChange={(e) => setWorkshopInput(e.target.value)}
+                className="w-full sm:w-56"
               />
             </div>
-            {/* "Pass All" button */}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 mb-4">
+            <label className="flex items-center gap-2 text-sm text-gray-600">
+              Sessions from
+              <Input
+                type="date"
+                value={filters.from}
+                onChange={(e) => applyFilters({ from: e.target.value })}
+                className="w-40"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-gray-600">
+              to
+              <Input
+                type="date"
+                value={filters.to}
+                onChange={(e) => applyFilters({ to: e.target.value })}
+                className="w-40"
+              />
+            </label>
+            <Select
+              value={filters.sort}
+              onValueChange={(v) => applyFilters({ sort: v as RegistrationFilters["sort"] })}
+            >
+              <SelectTrigger className="w-[220px]" aria-label="Sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(SORT_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {hasFilters && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSearchParams(new URLSearchParams(), { preventScrollReset: true })}
+                className="text-gray-500"
+              >
+                Clear filters
+              </Button>
+            )}
             <ConfirmButton
               confirmTitle="Confirm Pass All"
-              confirmDescription="Are you sure you want to mark all filtered registrations as passed?"
+              confirmDescription={`Mark ${pendingCount} pending registration${pendingCount === 1 ? "" : "s"} matching these filters as passed? Passed, failed and cancelled registrations are not changed.`}
               onConfirm={handlePassAll}
-              buttonLabel="Pass All"
+              buttonLabel={`Pass All (${pendingCount} pending)`}
               buttonClassName="bg-indigo-500 hover:bg-indigo-600 text-white"
+              disabled={pendingCount === 0 || resultsFetcher.state !== "idle"}
             />
           </div>
-          <ShadTable
-            columns={columns}
-            data={sortedRegistrations}
-            emptyMessage="No registrations found"
-          />
+
+          {success && (
+            <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm leading-relaxed text-green-800">
+              {success}
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm leading-relaxed text-red-700">
+              {error}
+            </div>
+          )}
+
+          <p className="mb-2 text-sm text-gray-600">
+            {total === 0
+              ? "No registrations match these filters."
+              : `Showing ${firstShown} to ${lastShown} of ${total} registration${total === 1 ? "" : "s"}`}
+          </p>
+
+          <div className="overflow-x-auto">
+            <ShadTable columns={columns} data={rows} emptyMessage="No registrations found" />
+          </div>
+
+          {pageCount > 1 && (
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <Button
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() =>
+                  setSearchParams(registrationFiltersToParams({ ...filters, page: page - 1 }))
+                }
+              >
+                Previous
+              </Button>
+              <span className="text-sm text-gray-600">
+                Page {page} of {pageCount}
+              </span>
+              <Button
+                variant="outline"
+                disabled={page >= pageCount}
+                onClick={() =>
+                  setSearchParams(registrationFiltersToParams({ ...filters, page: page + 1 }))
+                }
+              >
+                Next
+              </Button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

@@ -23,6 +23,10 @@ import {
   parseSlotRanges,
   type EquipmentBookingRules,
 } from "~/utils/equipment-booking-rules";
+import {
+  EQUIPMENT_BOOKINGS_PAGE_SIZE,
+  type EquipmentBookingFilters,
+} from "~/utils/equipment-booking-filters";
 
 /**
  * Get equipment with prerequisites by ID
@@ -794,10 +798,21 @@ export async function getEquipmentSlotsWithStatus(
   userId?: number,
   onlyAvailable: boolean = false,
 ) {
+  const visibleDays = parseInt(
+    await getAdminSetting("equipment_visible_registrable_days", "7"),
+    10,
+  );
+  // Only slots inside the visible grid are shown, so only those are loaded.
+  const gridDays = equipmentGridDays(Number.isFinite(visibleDays) ? visibleDays : 0);
+  const windowDays = equipmentGridDays(gridDays.length + 1);
+  const windowStart = windowDays[0].date;
+  const windowEnd = windowDays[gridDays.length].date;
+
   const equipment = await db.equipment.findMany({
     where: onlyAvailable ? { availability: true } : undefined,
     include: {
         slots: {
+          where: { startTime: { gte: windowStart, lt: windowEnd } },
           include: {
             bookings: {
               include: {
@@ -824,13 +839,6 @@ export async function getEquipmentSlotsWithStatus(
 
   // Helper function to generate all possible slots for the calendar
   const generate24_7Slots = async () => {
-    // Get the equipment_visible_registrable_days setting
-    const visibleDaysStr = await getAdminSetting(
-      "equipment_visible_registrable_days",
-      "7",
-    );
-    const visibleDays = parseInt(visibleDaysStr, 10);
-
     const times = Array.from({ length: 48 }, (_, i) => {
       const hours = Math.floor(i / 2);
       const minutes = i % 2 === 0 ? "00" : "30";
@@ -839,7 +847,7 @@ export async function getEquipmentSlotsWithStatus(
 
     const fullSlots: { [day: string]: { [time: string]: any } } = {};
 
-    for (const { key: dayKey } of equipmentGridDays(visibleDays)) {
+    for (const { key: dayKey } of gridDays) {
       fullSlots[dayKey] = {};
       for (const time of times) {
         fullSlots[dayKey][time] = {
@@ -1293,6 +1301,60 @@ export async function getAvailableEquipmentSlotsForWorkshopRange(
 }
 
 /**
+ * One page of equipment bookings whose slot starts inside the window, for the
+ * admin bookings table. A workshop's reserved slots are bookings too
+ * (`bookedFor: "workshop"`). Cancelled bookings are left out unless asked for.
+ */
+export async function getEquipmentBookingsPage(filters: EquipmentBookingFilters) {
+  const where = {
+    slot: {
+      startTime: {
+        gte: parseBusinessDate(filters.from),
+        lt: addBusinessDays(parseBusinessDate(filters.to), 1),
+      },
+    },
+    ...(filters.equipmentId ? { equipmentId: filters.equipmentId } : {}),
+    ...(filters.showCancelled ? {} : { status: { not: "cancelled" } }),
+  };
+
+  const total = await db.equipmentBooking.count({ where });
+  const pageCount = Math.max(1, Math.ceil(total / EQUIPMENT_BOOKINGS_PAGE_SIZE));
+  const page = Math.min(filters.page, pageCount);
+
+  const rows = await db.equipmentBooking.findMany({
+    where,
+    select: {
+      id: true,
+      status: true,
+      bookedFor: true,
+      equipment: { select: { id: true, name: true } },
+      user: { select: { firstName: true, lastName: true, email: true } },
+      workshop: { select: { name: true } },
+      slot: {
+        select: {
+          startTime: true,
+          endTime: true,
+          workshopOccurrence: { select: { workshop: { select: { name: true } } } },
+        },
+      },
+    },
+    orderBy: [{ slot: { startTime: "asc" } }, { equipment: { name: "asc" } }, { id: "asc" }],
+    skip: (page - 1) * EQUIPMENT_BOOKINGS_PAGE_SIZE,
+    take: EQUIPMENT_BOOKINGS_PAGE_SIZE,
+  });
+
+  return { rows, total, page, pageCount };
+}
+
+/** Every machine's name and availability, for the bookings page's filter and toggles. */
+export async function getEquipmentAvailabilityList() {
+  return db.equipment.findMany({
+    select: { id: true, name: true, availability: true },
+    orderBy: { name: "asc" },
+  });
+}
+
+/**
  * Fetch all equipment with detailed slot and booking information for admin view
  * @returns Array of all equipment with slots, bookings, and user details
  */
@@ -1557,26 +1619,30 @@ export async function checkSlotAvailability(
  * @returns Array of all equipment with slot counts and calculated status
  */
 export async function getAllEquipment() {
-  return await db.equipment
-    .findMany({
-      include: {
-        slots: {
-          select: { id: true, isBooked: true },
-        },
-      },
-    })
-    .then((equipments) =>
-      equipments.map((eq) => ({
-        id: eq.id,
-        name: eq.name,
-        description: eq.description,
-        imageUrl: eq.imageUrl,
-        availability: eq.availability, // Include availability status
-        totalSlots: eq.slots.length,
-        bookedSlots: eq.slots.filter((slot) => slot.isBooked).length,
-        status: eq.availability ? "available" : "unavailable", // Only based on availability field
-      })),
-    );
+  // Slot totals are counted in the database rather than loading every slot ever.
+  const [equipments, slotCounts] = await Promise.all([
+    db.equipment.findMany({
+      select: { id: true, name: true, description: true, imageUrl: true, availability: true },
+    }),
+    db.equipmentSlot.groupBy({
+      by: ["equipmentId", "isBooked"],
+      _count: { _all: true },
+    }),
+  ]);
+
+  return equipments.map((eq) => {
+    const counts = slotCounts.filter((c) => c.equipmentId === eq.id);
+    return {
+      id: eq.id,
+      name: eq.name,
+      description: eq.description,
+      imageUrl: eq.imageUrl,
+      availability: eq.availability, // Include availability status
+      totalSlots: counts.reduce((sum, c) => sum + c._count._all, 0),
+      bookedSlots: counts.find((c) => c.isBooked)?._count._all ?? 0,
+      status: eq.availability ? "available" : "unavailable", // Only based on availability field
+    };
+  });
 }
 
 /**

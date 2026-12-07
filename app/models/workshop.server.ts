@@ -1,4 +1,10 @@
 import { db } from "../utils/db.server";
+import { recomputeUserRoleLevel } from "./role-level.server";
+import {
+  REGISTRATIONS_PAGE_SIZE,
+  type RegistrationFilters,
+} from "~/utils/registration-filters";
+import { addBusinessDays, parseBusinessDate } from "~/utils/business-time";
 import { getUser } from "~/utils/session.server";
 import { createEquipmentSlotsForOccurrence } from "../models/equipment.server";
 import {
@@ -75,7 +81,10 @@ export async function getWorkshops() {
       occurrences: {
         orderBy: { startDate: "asc" },
         include: {
-          userWorkshops: true, // Include user workshops to count registrations
+          // Counted in the database; loading the rows cost one row per registration ever.
+          _count: {
+            select: { userWorkshops: { where: { result: { not: "cancelled" } } } },
+          },
         },
       },
       // Include price variations
@@ -100,14 +109,8 @@ export async function getWorkshops() {
     // Map occurrences to include registration count (excluding cancelled)
     const occurrencesWithCounts = workshop.occurrences.map(
       (occurrence: any) => {
-        // Count only non-cancelled registrations
-        const registrationCount =
-          occurrence.userWorkshops?.filter(
-            (uw: any) => uw.result !== "cancelled"
-          ).length || 0;
-
-        // Create a new object without the userWorkshops property
-        const { userWorkshops, ...occWithoutUserWorkshops } = occurrence;
+        const registrationCount = occurrence._count?.userWorkshops ?? 0;
+        const { _count, ...occWithoutUserWorkshops } = occurrence;
 
         // Return the occurrence with the registration count added
         return {
@@ -1770,6 +1773,96 @@ export async function getUserWorkshops(request: Request) {
 }
 
 /**
+ * The where clause for the all-registrations page. Every word of `name` must
+ * match a first or last name; dates bound the session start on the business
+ * calendar, `to` inclusive.
+ */
+export function buildRegistrationWhere(filters: RegistrationFilters) {
+  const words = filters.name.split(/\s+/).filter(Boolean);
+  const from = filters.from ? parseBusinessDate(filters.from) : null;
+  const to = filters.to ? addBusinessDays(parseBusinessDate(filters.to), 1) : null;
+
+  return {
+    ...(filters.result !== "all" ? { result: filters.result } : {}),
+    ...(words.length
+      ? {
+          AND: words.map((word) => ({
+            user: {
+              OR: [
+                { firstName: { contains: word, mode: "insensitive" as const } },
+                { lastName: { contains: word, mode: "insensitive" as const } },
+              ],
+            },
+          })),
+        }
+      : {}),
+    ...(filters.type !== "all" || filters.workshop
+      ? {
+          workshop: {
+            ...(filters.type !== "all"
+              ? { type: { equals: filters.type, mode: "insensitive" as const } }
+              : {}),
+            ...(filters.workshop
+              ? { name: { contains: filters.workshop, mode: "insensitive" as const } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(from || to
+      ? { occurrence: { startDate: { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) } } }
+      : {}),
+  };
+}
+
+const REGISTRATION_ORDER = {
+  newest: [{ occurrence: { startDate: "desc" as const } }, { id: "desc" as const }],
+  oldest: [{ occurrence: { startDate: "asc" as const } }, { id: "asc" as const }],
+  lastName: [{ user: { lastName: "asc" as const } }, { user: { firstName: "asc" as const } }, { id: "asc" as const }],
+  firstName: [{ user: { firstName: "asc" as const } }, { user: { lastName: "asc" as const } }, { id: "asc" as const }],
+  registered: [{ date: "desc" as const }, { id: "desc" as const }],
+};
+
+/**
+ * One page of registrations across every workshop, plus the totals the page
+ * needs. Replaces loading every registration ever made and filtering in the browser.
+ */
+export async function getRegistrationsPage(filters: RegistrationFilters) {
+  const where = buildRegistrationWhere(filters);
+  const [total, pendingCount] = await Promise.all([
+    db.userWorkshop.count({ where }),
+    db.userWorkshop.count({ where: { AND: [where, { result: "pending" }] } }),
+  ]);
+  const pageCount = Math.max(1, Math.ceil(total / REGISTRATIONS_PAGE_SIZE));
+  const page = Math.min(filters.page, pageCount);
+
+  const rows = await db.userWorkshop.findMany({
+    where,
+    select: {
+      id: true,
+      result: true,
+      date: true,
+      user: { select: { id: true, firstName: true, lastName: true } },
+      workshop: { select: { id: true, name: true, type: true } },
+      occurrence: { select: { id: true, startDate: true, endDate: true } },
+    },
+    orderBy: REGISTRATION_ORDER[filters.sort],
+    skip: (page - 1) * REGISTRATIONS_PAGE_SIZE,
+    take: REGISTRATIONS_PAGE_SIZE,
+  });
+
+  return { rows, total, pendingCount, page, pageCount };
+}
+
+/** Pending registrations matching the filters, on every page: what Pass All may touch. */
+export async function getPendingRegistrationIds(filters: RegistrationFilters) {
+  const rows = await db.userWorkshop.findMany({
+    where: { AND: [buildRegistrationWhere(filters), { result: "pending" }] },
+    select: { id: true },
+  });
+  return rows.map((r) => r.id);
+}
+
+/**
  * Retrieves all workshop registrations across all users and workshops
  * @returns Promise<Array> - Array of all registration records with user, workshop, and occurrence details
  */
@@ -1802,100 +1895,37 @@ export async function getAllRegistrations() {
 }
 
 /**
- * Updates the result status of a workshop registration (for roleLevel 2 and 3)
- * This function handles roleLevel 2 and 3
+ * Updates the result of one workshop registration. When it is an orientation,
+ * the user's role level is re-derived with the shared rule and door access synced.
  * @param registrationId - The ID of the registration to update
  * @param newResult - The new result status (e.g., "passed", "failed", "pending")
- * @returns Promise<UserWorkshop> - The updated registration record with related data
+ * @returns Promise<UserWorkshop> - The updated registration with its workshop and user
  */
 export async function updateRegistrationResult(
   registrationId: number,
   newResult: string
 ) {
-  // Update the registration record and include related workshop and user data.
   const updatedReg = await db.userWorkshop.update({
     where: { id: registrationId },
     data: { result: newResult },
     include: {
-      workshop: true, // so we can check the workshop type
-      user: true, // so we can check and update user's roleLevel
+      workshop: { select: { id: true, name: true, type: true } },
+      user: {
+        select: { id: true, firstName: true, lastName: true, email: true, roleLevel: true },
+      },
     },
   });
 
-  // Only process if this registration is for an orientation.
   if (updatedReg.workshop?.type?.toLowerCase() === "orientation") {
-    // Case: Orientation is now passed.
-    if (newResult.toLowerCase() === "passed") {
-      // Check if the user has a membership.
-      const membership = await db.userMembership.findFirst({
-        where: { userId: updatedReg.user.id },
-      });
-      if (membership) {
-        // If they have a membership, upgrade to level 3 if not already there.
-        if (updatedReg.user.roleLevel < 3) {
-          await db.user.update({
-            where: { id: updatedReg.user.id },
-            data: { roleLevel: 3 },
-          });
-        }
-      } else {
-        // If no membership exists, upgrade to level 2 if below level 2.
-        if (updatedReg.user.roleLevel < 2) {
-          await db.user.update({
-            where: { id: updatedReg.user.id },
-            data: { roleLevel: 2 },
-          });
-        }
-      }
-    } else {
-      // Case: Orientation result is not passed (e.g., "failed" or "pending")
-      // Check how many of the user's orientation registrations are passed.
-      const passedCount = await db.userWorkshop.count({
-        where: {
-          userId: updatedReg.user.id,
-          result: { equals: "passed", mode: "insensitive" },
-          workshop: {
-            type: { equals: "orientation", mode: "insensitive" },
-          },
-        },
-      });
-      // If none are passed, revert user to level 1.
-      if (passedCount === 0) {
-        await db.user.update({
-          where: { id: updatedReg.user.id },
-          data: { roleLevel: 1 },
-        });
-      } else {
-        // Otherwise, if the user has a membership and at least one passed orientation,
-        // ensure they remain level 3; if no membership, level should be 2.
-        const membership = await db.userMembership.findFirst({
-          where: { userId: updatedReg.user.id },
-        });
-        if (membership) {
-          if (updatedReg.user.roleLevel !== 3) {
-            await db.user.update({
-              where: { id: updatedReg.user.id },
-              data: { roleLevel: 3 },
-            });
-          }
-        } else {
-          if (updatedReg.user.roleLevel !== 2) {
-            await db.user.update({
-              where: { id: updatedReg.user.id },
-              data: { roleLevel: 2 },
-            });
-          }
-        }
-      }
-    }
+    await recomputeUserRoleLevel(updatedReg.user.id);
   }
 
   return updatedReg;
 }
 
 /**
- * Updates multiple workshop registrations with a new result status and adjusts user role levels
- * This function handles roleLevel 2 and 3
+ * Updates several registrations to one result, then re-derives the role level
+ * of every user whose orientation result changed.
  * @param registrationIds - Array of registration IDs to update
  * @param newResult - The new result status to apply to all registrations
  * @returns Promise<Object> - Bulk update result from database
@@ -1904,62 +1934,26 @@ export async function updateMultipleRegistrations(
   registrationIds: number[],
   newResult: string
 ) {
-  // Bulk update the registrations with the new result.
   const updateResult = await db.userWorkshop.updateMany({
     where: { id: { in: registrationIds } },
     data: { result: newResult },
   });
 
-  // Fetch the updated registrations including related user and workshop data.
   const updatedRegistrations = await db.userWorkshop.findMany({
     where: { id: { in: registrationIds } },
-    include: { user: true, workshop: true },
+    select: { userId: true, workshop: { select: { type: true } } },
   });
 
-  // Get unique user IDs for registrations related to orientations.
   const orientationUserIds = Array.from(
     new Set(
       updatedRegistrations
         .filter((reg) => reg.workshop?.type.toLowerCase() === "orientation")
-        .map((reg) => reg.user.id)
+        .map((reg) => reg.userId)
     )
   );
 
   for (const uid of orientationUserIds) {
-    // Count the number of passed orientation registrations for this user.
-    const passedCount = await db.userWorkshop.count({
-      where: {
-        userId: uid,
-        result: { equals: "passed", mode: "insensitive" },
-        workshop: {
-          type: { equals: "orientation", mode: "insensitive" },
-        },
-      },
-    });
-
-    // Check if the user has an active membership.
-    const membership = await db.userMembership.findFirst({
-      where: { userId: uid },
-    });
-
-    // Determine desired role level:
-    // - Default is level 1.
-    // - If at least one orientation is passed, then:
-    //     * Level becomes 3 if the user has a membership.
-    //     * Otherwise, level becomes 2.
-    let desiredRoleLevel = 1;
-    if (passedCount > 0) {
-      desiredRoleLevel = membership ? 3 : 2;
-    }
-
-    // Update the user’s role level if it differs.
-    const user = updatedRegistrations.find((reg) => reg.user.id === uid)?.user;
-    if (user && user.roleLevel !== desiredRoleLevel) {
-      await db.user.update({
-        where: { id: uid },
-        data: { roleLevel: desiredRoleLevel },
-      });
-    }
+    await recomputeUserRoleLevel(uid);
   }
 
   return updateResult;
@@ -2032,34 +2026,90 @@ export async function getUserWorkshopsWithOccurrences(userId: number) {
 }
 
 /**
- * Retrieves all user registrations for a specific workshop across all its occurrences
- * @param workshopId - The ID of the workshop to get registrations for
- * @returns Promise<Array> - Array of registration records with user, occurrence, and workshop details
+ * Registrations for a workshop, carrying only what the View Users page shows.
+ * Selecting rather than including keeps each user's waiver PDF and password
+ * hash out of the payload, which made this page download tens of megabytes.
+ * @param workshopId - The workshop whose registrations to load
+ * @param options.occurrenceIds - Limit to these occurrences (one session); all when omitted
  */
 export async function getUserWorkshopRegistrationsByWorkshopId(
-  workshopId: number
+  workshopId: number,
+  options: { occurrenceIds?: number[] } = {}
 ) {
   return db.userWorkshop.findMany({
     where: {
-      occurrence: {
-        workshopId, // Only registrations for occurrences belonging to this workshop
-      },
+      occurrence: { workshopId },
+      ...(options.occurrenceIds ? { occurrenceId: { in: options.occurrenceIds } } : {}),
     },
-    include: {
-      user: true,
+    select: {
+      id: true,
+      userId: true,
+      workshopId: true,
+      occurrenceId: true,
+      priceVariationId: true,
+      result: true,
+      date: true,
+      paymentIntentId: true,
+      addedByAdminId: true,
+      user: { select: { id: true, firstName: true, lastName: true, email: true } },
       occurrence: {
-        select: {
-          id: true,
-          startDate: true,
-          endDate: true,
-          connectId: true,
-        },
+        select: { id: true, startDate: true, endDate: true, connectId: true },
       },
-      workshop: true,
-      priceVariation: true,
+      workshop: { select: { id: true, name: true, type: true } },
+      priceVariation: {
+        select: { id: true, name: true, price: true, description: true },
+      },
     },
     orderBy: [{ userId: "asc" }, { occurrence: { startDate: "asc" } }],
   });
+}
+
+/**
+ * Just enough of a workshop to title a page or check it exists, without the
+ * occurrences, registrations and equipment slots `getWorkshopById` loads.
+ */
+export async function getWorkshopSummary(workshopId: number) {
+  return db.workshop.findUnique({
+    where: { id: workshopId },
+    select: { id: true, name: true, type: true, capacity: true, price: true },
+  });
+}
+
+/**
+ * Every occurrence of a workshop plus its non-cancelled registrations (user and
+ * occurrence ids only), the input `groupOccurrencesIntoSessions` needs.
+ */
+export async function getWorkshopSessionInputs(workshopId: number) {
+  const [occurrences, registrations] = await Promise.all([
+    db.workshopOccurrence.findMany({
+      where: { workshopId },
+      select: { id: true, startDate: true, endDate: true, status: true, connectId: true },
+      orderBy: { startDate: "desc" },
+    }),
+    db.userWorkshop.findMany({
+      where: { workshopId, result: { not: "cancelled" } },
+      select: { occurrenceId: true, userId: true },
+    }),
+  ]);
+  return { occurrences, registrations };
+}
+
+/**
+ * For each given user, the occurrences of this workshop they hold a
+ * non-cancelled registration on. The move dialog needs this across every
+ * session, not only the one on screen.
+ */
+export async function getActiveOccurrenceIdsByUser(workshopId: number, userIds: number[]) {
+  if (userIds.length === 0) return {} as Record<number, number[]>;
+  const rows = await db.userWorkshop.findMany({
+    where: { workshopId, userId: { in: userIds }, result: { not: "cancelled" } },
+    select: { userId: true, occurrenceId: true },
+  });
+  const byUser: Record<number, number[]> = {};
+  for (const row of rows) {
+    (byUser[row.userId] ??= []).push(row.occurrenceId);
+  }
+  return byUser;
 }
 
 /**
@@ -2221,6 +2271,26 @@ export async function getWorkshopOccurrencesByConnectId(
       startDate: "asc",
     },
   });
+}
+
+/**
+ * Batch form of getWorkshopOccurrencesByConnectId: one query for many series.
+ * @returns occurrences keyed by `${workshopId}:${connectId}`, each list ordered by start
+ */
+export async function getWorkshopOccurrencesByConnectIds(
+  series: Array<{ workshopId: number; connectId: number }>
+) {
+  const byKey = new Map<string, Awaited<ReturnType<typeof getWorkshopOccurrencesByConnectId>>>();
+  if (series.length === 0) return byKey;
+  const occurrences = await db.workshopOccurrence.findMany({
+    where: { OR: series.map(({ workshopId, connectId }) => ({ workshopId, connectId })) },
+    orderBy: { startDate: "asc" },
+  });
+  for (const occ of occurrences) {
+    const key = `${occ.workshopId}:${occ.connectId}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), occ]);
+  }
+  return byKey;
 }
 
 /**

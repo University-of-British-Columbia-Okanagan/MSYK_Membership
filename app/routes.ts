@@ -107,7 +107,11 @@ export default [
     "/dashboard/admin/workshop/:workshopId/users",
     "routes/dashboard/userworkshop.tsx"
   ),
-  route("/dashboard/admin/users", "routes/dashboard/allusersregistered.tsx"),
+  route("/dashboard/admin/users", "routes/dashboard/adminusers.redirect.tsx"),
+  route(
+    "/dashboard/admin/users/:userId/waiver",
+    "routes/dashboard/adminuserwaiver.tsx"
+  ),
   route(
     "/dashboard/allequipmentbooking",
     "routes/dashboard/allequipmentbooking.tsx"
@@ -138,6 +142,11 @@ export default [
     "/api/google-calendar/disconnect",
     "routes/api/google-calendar.disconnect.tsx"
   ),
+  route(
+    "/api/google-calendar/calendars",
+    "routes/api/google-calendar.calendars.tsx"
+  ),
+  route("/api/admin/attendees", "routes/api/admin-attendees.tsx"),
   route("/api/brivo/status", "routes/api/brivo.status.tsx"),
   route("/api/brivo/provisioning", "routes/api/brivo.provisioning.tsx"),
   route("/api/stripe-sync", "routes/api/stripe-sync.tsx"),

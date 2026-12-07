@@ -21,8 +21,10 @@ export async function loader({ request }: { request: Request }) {
     throw redirect("/login");
   }
 
-  const workshops = await getWorkshops();
-  const pastVisibilityDays = await getPastWorkshopVisibility();
+  const [workshops, pastVisibilityDays] = await Promise.all([
+    getWorkshops(),
+    getPastWorkshopVisibility(),
+  ]);
 
   // First, attach a default isRegistered property (false) for every workshop.
   let workshopsWithRegistration = workshops.map((workshop) => ({

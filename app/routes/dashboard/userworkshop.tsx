@@ -1,9 +1,15 @@
-import { useState, useMemo } from "react";
-import { useLoaderData, redirect, useParams, useRevalidator } from "react-router";
+import { useState, useMemo, useEffect } from "react";
+import {
+  useLoaderData,
+  redirect,
+  useParams,
+  useSearchParams,
+  useFetcher,
+  Link,
+} from "react-router";
 import { getRoleUser } from "~/utils/session.server";
 import {
   getUserWorkshopRegistrationsByWorkshopId,
-  getWorkshopById,
   cancelUserWorkshopRegistration,
   cancelMultiDayWorkshopRegistration,
   getWorkshopOccurrence,
@@ -11,7 +17,20 @@ import {
   getUserWorkshopRegistrationInfo,
   getActiveOccurrencesForWorkshop,
   moveUserWorkshopRegistration,
+  getWorkshopSummary,
+  getWorkshopSessionInputs,
+  getActiveOccurrenceIdsByUser,
+  updateMultipleRegistrations,
 } from "~/models/workshop.server";
+import { db } from "~/utils/db.server";
+import { AddAttendeesDialog } from "~/components/ui/Dashboard/AddAttendeesDialog";
+import {
+  ALL_SESSIONS,
+  canRecordAttendance,
+  groupOccurrencesIntoSessions,
+  resolveSelectedSession,
+  type WorkshopSession,
+} from "~/utils/workshop-sessions";
 import { getUserById } from "~/models/user.server";
 import {
   sendAdminWorkshopCancellationEmail,
@@ -65,6 +84,7 @@ interface Registration {
   status: string;
   date: string | Date;
   paymentIntentId?: string | null;
+  addedByAdminId?: number | null;
   user: { id: number; firstName: string; lastName: string; email: string };
   occurrence: {
     id: number;
@@ -97,8 +117,12 @@ interface LoaderData {
     roleName: string;
     userId: number;
   };
+  workshop: { id: number; name: string; type: string };
+  sessions: WorkshopSession[];
+  selectedSession: string | null;
   registrations: Registration[];
   workshopOccurrences: WorkshopOccurrencesData;
+  activeOccurrenceIdsByUser: Record<number, number[]>;
 }
 
 interface GroupedRegistration {
@@ -132,22 +156,45 @@ export async function loader({
   }
 
   const workshopId = Number(params.workshopId);
+  if (!Number.isInteger(workshopId)) return redirect("/dashboard/admin");
 
-  try {
-    const workshop = await getWorkshopById(workshopId);
-    if (!workshop) {
-      return redirect("/dashboard/admin");
-    }
-  } catch (error) {
-    return redirect("/dashboard/admin");
-  }
+  const workshop = await getWorkshopSummary(workshopId);
+  if (!workshop) return redirect("/dashboard/admin");
+
+  const sessionInputs = await getWorkshopSessionInputs(workshopId);
+  const sessions = groupOccurrencesIntoSessions(
+    sessionInputs.occurrences,
+    sessionInputs.registrations
+  );
+  const selectedSession = resolveSelectedSession(
+    sessions,
+    new URL(request.url).searchParams.get("occurrence")
+  );
+  const occurrenceIds =
+    selectedSession && selectedSession !== ALL_SESSIONS
+      ? sessions.find((s) => s.key === selectedSession)!.occurrenceIds
+      : selectedSession === null
+        ? []
+        : undefined;
 
   const [registrations, workshopOccurrences] = await Promise.all([
-    getUserWorkshopRegistrationsByWorkshopId(workshopId),
+    getUserWorkshopRegistrationsByWorkshopId(workshopId, { occurrenceIds }),
     getActiveOccurrencesForWorkshop(workshopId),
   ]);
+  const activeOccurrenceIdsByUser = await getActiveOccurrenceIdsByUser(
+    workshopId,
+    Array.from(new Set(registrations.map((r) => r.userId)))
+  );
 
-  return { roleUser, registrations, workshopOccurrences };
+  return {
+    roleUser,
+    workshop,
+    sessions,
+    selectedSession,
+    registrations,
+    workshopOccurrences,
+    activeOccurrenceIdsByUser,
+  };
 }
 
 export async function action({
@@ -164,6 +211,47 @@ export async function action({
   const formData = await request.formData();
   const actionType = formData.get("actionType") as string;
 
+  if (actionType === "updateResults" || actionType === "passAll") {
+    const workshopId = Number(params.workshopId);
+    const newResult =
+      actionType === "passAll" ? "passed" : String(formData.get("newResult"));
+    if (!["passed", "failed", "pending"].includes(newResult)) {
+      return { error: "Invalid result" };
+    }
+    let requestedIds: number[];
+    try {
+      requestedIds = (JSON.parse(String(formData.get("registrationIds"))) as unknown[])
+        .map(Number)
+        .filter(Number.isInteger);
+    } catch {
+      return { error: "Invalid registrations" };
+    }
+
+    // Only rows of this workshop; Pass All only ever touches pending rows.
+    const rows = await db.userWorkshop.findMany({
+      where: {
+        id: { in: requestedIds },
+        workshopId,
+        ...(actionType === "passAll" ? { result: "pending" } : {}),
+      },
+      select: { id: true },
+    });
+    const ids = rows.map((r) => r.id);
+    if (ids.length === 0) return { success: true, updated: 0 };
+
+    try {
+      await updateMultipleRegistrations(ids, newResult);
+      logger.info(
+        `Admin ${roleUser.userId} set ${ids.length} registration(s) to ${newResult} in workshop ${workshopId}`,
+        { registrationIds: ids, url: request.url }
+      );
+      return { success: true, updated: ids.length };
+    } catch (error) {
+      logger.error(`Error updating registration results: ${error}`, { url: request.url });
+      return { error: "Failed to update results" };
+    }
+  }
+
   if (actionType === "adminCancelRegistration") {
     const targetUserId = Number(formData.get("userId"));
     const workshopId = Number(params.workshopId);
@@ -173,7 +261,7 @@ export async function action({
 
     try {
       const [workshop, targetUser] = await Promise.all([
-        getWorkshopById(workshopId),
+        getWorkshopSummary(workshopId),
         getUserById(targetUserId),
       ]);
 
@@ -227,7 +315,15 @@ export async function action({
       return { success: true, cancelled: true };
     } catch (error) {
       logger.error(`Error admin-cancelling registration: ${error}`, { url: request.url });
-      return { error: "Failed to cancel registration" };
+      // Both cancel functions refuse when nothing active is left, e.g. it was
+      // already cancelled in another tab.
+      const alreadyCancelled =
+        error instanceof Error && error.message.startsWith("No active registration");
+      return {
+        error: alreadyCancelled
+          ? "This registration was already cancelled. The list now shows the latest state."
+          : "Failed to cancel registration",
+      };
     }
   }
 
@@ -239,7 +335,7 @@ export async function action({
 
     try {
       const [workshop, targetUser] = await Promise.all([
-        getWorkshopById(workshopId),
+        getWorkshopSummary(workshopId),
         getUserById(targetUserId),
       ]);
 
@@ -275,7 +371,7 @@ export async function action({
         `Admin ${roleUser.userId} moved user ${targetUserId} from occurrence ${fromOccurrenceId} to ${toOccurrenceId} in workshop ${workshopId}`,
         { url: request.url }
       );
-      return { success: true, moved: true };
+      return { success: true, moved: true, toStartDate: toOccurrence.startDate };
     } catch (error) {
       logger.error(`Error moving registration: ${error}`, { url: request.url });
       const message = error instanceof Error ? error.message : "Failed to move registration";
@@ -287,9 +383,17 @@ export async function action({
 }
 
 export default function WorkshopUsers() {
-  const { roleUser, registrations, workshopOccurrences } = useLoaderData<LoaderData>();
+  const {
+    roleUser,
+    workshop,
+    sessions,
+    selectedSession,
+    registrations,
+    workshopOccurrences,
+    activeOccurrenceIdsByUser,
+  } = useLoaderData<LoaderData>();
   const { workshopId } = useParams();
-  const { revalidate } = useRevalidator();
+  const [, setSearchParams] = useSearchParams();
 
   const isAdmin =
     roleUser &&
@@ -310,31 +414,21 @@ export default function WorkshopUsers() {
   const [moveGroup, setMoveGroup] = useState<GroupedRegistration | null>(null);
   const [moveTargetId, setMoveTargetId] = useState<string>("");
   const [moveError, setMoveError] = useState<string | null>(null);
-  const [moveLoading, setMoveLoading] = useState(false);
 
-  const workshopName =
-    registrations.length > 0 && registrations[0].workshop
-      ? registrations[0].workshop.name
-      : "This Workshop";
-
-  const workshopType =
-    registrations.length > 0 && registrations[0].workshop
-      ? registrations[0].workshop.type
-      : "";
+  const workshopName = workshop?.name ?? "This Workshop";
+  const workshopType = workshop?.type ?? "";
 
   const isOrientation = workshopType.toLowerCase() === "orientation";
 
-  // Build a set of actively-registered occurrences per user (for move dialog filtering)
+  // Every session's registrations, not just the one on screen, so the move
+  // dialog never offers an occurrence the user already holds.
   const activeOccurrencesByUser = useMemo(() => {
     const map = new Map<number, Set<number>>();
-    registrations.forEach((reg) => {
-      if (reg.result !== "cancelled") {
-        if (!map.has(reg.user.id)) map.set(reg.user.id, new Set());
-        map.get(reg.user.id)!.add(reg.occurrence.id);
-      }
-    });
+    Object.entries(activeOccurrenceIdsByUser).forEach(([userId, ids]) =>
+      map.set(Number(userId), new Set(ids))
+    );
     return map;
-  }, [registrations]);
+  }, [activeOccurrenceIdsByUser]);
 
   // Given a group, return the occurrences the user can be moved to
   const getAvailableTargetOccurrences = (group: GroupedRegistration): OccurrenceSummary[] => {
@@ -458,8 +552,45 @@ export default function WorkshopUsers() {
     });
   };
 
-  const handleAdminCancelRegistration = async (group: GroupedRegistration) => {
+  // Fetchers rather than fetch(): a plain POST to the page URL returns the page's
+  // HTML, so the action's error never reached the banner and failures looked like success.
+  const cancelFetcher = useFetcher<{ success?: boolean; cancelled?: boolean; error?: string }>();
+  const moveFetcher = useFetcher<{
+    success?: boolean;
+    moved?: boolean;
+    toStartDate?: string;
+    error?: string;
+  }>();
+  const moveLoading = moveFetcher.state !== "idle";
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cancelFetcher.state !== "idle" || !cancelFetcher.data) return;
+    if (cancelFetcher.data.error) {
+      setCancelError(cancelFetcher.data.error);
+    } else if (cancelFetcher.data.cancelled) {
+      setSuccessMessage("Registration cancelled. A cancellation email was sent to the member.");
+    }
+  }, [cancelFetcher.state, cancelFetcher.data]);
+
+  useEffect(() => {
+    if (moveFetcher.state !== "idle" || !moveFetcher.data) return;
+    if (moveFetcher.data.error) {
+      setMoveError(moveFetcher.data.error);
+    } else if (moveFetcher.data.moved) {
+      setMoveGroup(null);
+      setMoveTargetId("");
+      setSuccessMessage(
+        moveFetcher.data.toStartDate
+          ? `Moved to ${formatBusinessDateTime(moveFetcher.data.toStartDate)}. The member was emailed.`
+          : "Registration moved. The member was emailed."
+      );
+    }
+  }, [moveFetcher.state, moveFetcher.data]);
+
+  const handleAdminCancelRegistration = (group: GroupedRegistration) => {
     setCancelError(null);
+    setSuccessMessage(null);
     const formData = new FormData();
     formData.append("actionType", "adminCancelRegistration");
     formData.append("userId", String(group.userId));
@@ -469,64 +600,47 @@ export default function WorkshopUsers() {
     } else {
       formData.append("occurrenceId", String(group.registrations[0].occurrence.id));
     }
-    try {
-      const res = await fetch(window.location.pathname, { method: "POST", body: formData });
-      try {
-        const data = await res.json();
-        if (data?.error) {
-          setCancelError(data.error);
-          return;
-        }
-      } catch {
-        if (!res.ok) {
-          setCancelError("An error occurred. Please try again.");
-          return;
-        }
-      }
-    } catch {
-      setCancelError("Network error. Please try again.");
-      return;
-    }
-    revalidate();
+    cancelFetcher.submit(formData, { method: "post" });
   };
 
-  const handleMoveRegistration = async () => {
+  const handleMoveRegistration = () => {
     if (!moveGroup || !moveTargetId) return;
     setMoveError(null);
-    setMoveLoading(true);
-
+    setSuccessMessage(null);
     const formData = new FormData();
     formData.append("actionType", "moveRegistration");
     formData.append("userId", String(moveGroup.userId));
     formData.append("fromOccurrenceId", String(moveGroup.registrations[0].occurrence.id));
     formData.append("toOccurrenceId", moveTargetId);
+    moveFetcher.submit(formData, { method: "post" });
+  };
 
-    try {
-      const res = await fetch(window.location.pathname, { method: "POST", body: formData });
-      try {
-        const data = await res.json();
-        if (data?.error) {
-          setMoveError(data.error);
-          setMoveLoading(false);
-          return;
-        }
-      } catch {
-        if (!res.ok) {
-          setMoveError("An error occurred. Please try again.");
-          setMoveLoading(false);
-          return;
-        }
-      }
-    } catch {
-      setMoveError("Network error. Please try again.");
-      setMoveLoading(false);
-      return;
+  const [resultError, setResultError] = useState<string | null>(null);
+  // Bumped when a save fails so every result dropdown re-reads the saved value.
+  const [resultsVersion, setResultsVersion] = useState(0);
+
+  // A fetcher, not fetch(): a plain POST to the page URL gets the page's HTML
+  // back, so an error from the action never reached the banner.
+  const resultsFetcher = useFetcher<{ success?: boolean; error?: string }>();
+  useEffect(() => {
+    if (resultsFetcher.state === "idle" && resultsFetcher.data?.error) {
+      setResultError(resultsFetcher.data.error);
+      setResultsVersion((v) => v + 1);
     }
+  }, [resultsFetcher.state, resultsFetcher.data]);
 
-    setMoveLoading(false);
-    setMoveGroup(null);
-    setMoveTargetId("");
-    revalidate();
+  const submitResults = (
+    actionType: "passAll" | "updateResults",
+    registrationIds: number[],
+    newResult?: string
+  ) => {
+    setResultError(null);
+    setSuccessMessage(null);
+    const formData = new FormData();
+    formData.append("actionType", actionType);
+    formData.append("registrationIds", JSON.stringify(registrationIds));
+    if (newResult) formData.append("newResult", newResult);
+    resultsFetcher.submit(formData, { method: "post" });
   };
 
   const handlePassAll = async () => {
@@ -536,32 +650,53 @@ export default function WorkshopUsers() {
         .map((reg) => reg.id)
     );
     if (registrationIds.length === 0) return;
-    const formData = new FormData();
-    formData.append("action", "passAll");
-    formData.append("registrationIds", JSON.stringify(registrationIds));
-    await fetch("/dashboard/admin", {
-      method: "POST",
-      body: formData,
-    });
-    window.location.reload();
+    submitResults("passAll", registrationIds);
   };
 
   const handleUpdateGroupResult = async (
     group: GroupedRegistration,
     newResult: string
   ) => {
-    const registrationIds = group.registrations.map((reg) => reg.id);
+    submitResults(
+      "updateResults",
+      group.registrations.map((reg) => reg.id),
+      newResult
+    );
+  };
 
-    const formData = new FormData();
-    formData.append("action", "updateMultipleResults");
-    formData.append("registrationIds", JSON.stringify(registrationIds));
-    formData.append("newResult", newResult);
+  const attendeesFetcher = useFetcher<{ success?: boolean; error?: string }>();
+  useEffect(() => {
+    if (attendeesFetcher.state === "idle" && attendeesFetcher.data?.error) {
+      setResultError(attendeesFetcher.data.error);
+    }
+  }, [attendeesFetcher.state, attendeesFetcher.data]);
 
-    await fetch("/dashboard/admin", {
-      method: "POST",
-      body: formData,
-    });
-    window.location.reload();
+  const handleRemoveAdminAdded = (group: GroupedRegistration) => {
+    setResultError(null);
+    setSuccessMessage(null);
+    attendeesFetcher.submit(
+      {
+        intent: "remove",
+        workshopId: String(workshop.id),
+        registrationIds: JSON.stringify(group.registrations.map((r) => r.id)),
+      },
+      { method: "post", action: "/api/admin/attendees" }
+    );
+  };
+
+  const [addAttendeesOpen, setAddAttendeesOpen] = useState(false);
+  const currentSession =
+    selectedSession && selectedSession !== ALL_SESSIONS
+      ? sessions.find((s) => s.key === selectedSession) ?? null
+      : null;
+  const currentSessionRecordable = currentSession ? canRecordAttendance(currentSession) : false;
+
+  const formatSessionLabel = (session: WorkshopSession) => {
+    const when = session.isMultiDay
+      ? `${formatBusinessDate(session.startDate)} to ${formatBusinessDate(session.endDate)}, ${session.occurrenceIds.length} days`
+      : formatBusinessDateTime(session.startDate);
+    const status = session.cancelled ? ", cancelled" : "";
+    return `${when} (${session.registeredCount} registered${status})`;
   };
 
   // Available occurrences for the currently-open move dialog
@@ -581,7 +716,7 @@ export default function WorkshopUsers() {
           </div>
 
           {/* Back to Workshop Button */}
-          <div className="mb-6">
+          <div className="mb-6 flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               onClick={() =>
@@ -592,12 +727,48 @@ export default function WorkshopUsers() {
               <ArrowLeft className="h-4 w-4" />
               Back to Workshop
             </Button>
+            <Button asChild variant="outline" className="text-gray-600 hover:text-gray-800">
+              <Link to="/dashboard/admin/workshop/users">View all registrations</Link>
+            </Button>
           </div>
 
           <h1 className="text-2xl font-bold mb-4 hidden md:block">
             Users Registered for {workshopName}
           </h1>
-          <div className="flex items-center gap-2 mb-6">
+          <div className="flex flex-col gap-2 mb-6 sm:flex-row sm:items-center">
+            <label
+              htmlFor="session-picker"
+              className="text-sm font-medium text-gray-700 whitespace-nowrap"
+            >
+              Session:
+            </label>
+            {sessions.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                This workshop has no sessions yet.
+              </p>
+            ) : (
+              <Select
+                value={selectedSession ?? ALL_SESSIONS}
+                onValueChange={(value) =>
+                  setSearchParams({ occurrence: value }, { preventScrollReset: true })
+                }
+              >
+                <SelectTrigger id="session-picker" className="w-full sm:w-[28rem]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_SESSIONS}>All sessions</SelectItem>
+                  {sessions.map((session) => (
+                    <SelectItem key={session.key} value={session.key}>
+                      {formatSessionLabel(session)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 mb-6">
             <FiSearch className="text-gray-500" />
             <Input
               placeholder="Search by first/last name"
@@ -623,7 +794,36 @@ export default function WorkshopUsers() {
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
+            {currentSession && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddAttendeesOpen(true)}
+                disabled={!currentSessionRecordable}
+                className="whitespace-nowrap"
+              >
+                Add attendees
+              </Button>
+            )}
           </div>
+
+          {currentSession && !currentSessionRecordable && (
+            <p className="-mt-4 mb-6 text-sm leading-relaxed text-gray-500">
+              {currentSession.anyDayCancelled
+                ? "Attendance cannot be recorded on a cancelled session."
+                : "Attendance can be recorded from this session's last day onward."}
+            </p>
+          )}
+          {currentSession && (
+            <AddAttendeesDialog
+              open={addAttendeesOpen}
+              onOpenChange={setAddAttendeesOpen}
+              session={{
+                occurrenceId: Number(currentSession.key),
+                label: `${workshopName} on ${formatSessionLabel(currentSession).replace(/ \(.*\)$/, "")}`,
+              }}
+            />
+          )}
 
           {/* Filter / Sort Controls */}
           <div className="flex flex-wrap items-center gap-3 mb-6">
@@ -720,9 +920,24 @@ export default function WorkshopUsers() {
             )}
           </div>
 
+          {successMessage && (
+            <div
+              role="status"
+              className="mb-4 px-4 py-3 rounded-lg bg-green-50 border border-green-200 text-green-800 text-sm leading-relaxed"
+            >
+              {successMessage}
+            </div>
+          )}
+
           {cancelError && (
-            <div className="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+            <div role="alert" className="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm leading-relaxed">
               {cancelError}
+            </div>
+          )}
+
+          {resultError && (
+            <div className="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+              {resultError}
             </div>
           )}
 
@@ -776,6 +991,9 @@ export default function WorkshopUsers() {
                     const firstReg = group.registrations[0];
                     const effectiveResult = getGroupEffectiveResult(group);
                     const isActive = effectiveResult !== "cancelled";
+                    // Only rows an admin recorded can be removed; anything a member
+                    // registered for goes through the normal cancellation and refund flow.
+                    const addedByAdmin = group.registrations.every((r) => r.addedByAdminId != null);
                     const canMove =
                       isActive &&
                       !group.isMultiDay &&
@@ -798,6 +1016,11 @@ export default function WorkshopUsers() {
                               </button>
                             )}
                             <span>{group.userFirstName}</span>
+                            {addedByAdmin && (
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[0.65rem] font-medium text-indigo-700 whitespace-nowrap">
+                                Added by admin
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-4 py-3">{group.userLastName}</td>
@@ -813,7 +1036,10 @@ export default function WorkshopUsers() {
                             <span className="text-gray-500">Cancelled</span>
                           ) : isOrientation ? (
                             <div className="flex items-center gap-2">
+                              {/* Keyed on the saved result: the page now refreshes in place
+                                  instead of reloading, and defaultValue only applies on mount. */}
                               <Select
+                                key={`${firstReg.result}-${resultsVersion}`}
                                 defaultValue={firstReg.result}
                                 onValueChange={(value) =>
                                   handleUpdateGroupResult(group, value)
@@ -917,6 +1143,15 @@ export default function WorkshopUsers() {
                                       Move to Different Date
                                     </DropdownMenuItem>
                                   )}
+                                  {addedByAdmin ? (
+                                  <ConfirmButton
+                                    confirmTitle="Remove attendance"
+                                    confirmDescription={`Remove ${group.userFirstName} ${group.userLastName} from this session? Use this only if they were added by mistake. No email is sent.`}
+                                    onConfirm={() => handleRemoveAdminAdded(group)}
+                                    buttonLabel="Remove (added by mistake)"
+                                    buttonClassName="w-full justify-start px-2 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 bg-transparent border-0 shadow-none font-normal rounded-sm h-auto"
+                                  />
+                                  ) : (
                                   <ConfirmButton
                                     confirmTitle="Cancel Registration"
                                     confirmDescription={
@@ -928,6 +1163,7 @@ export default function WorkshopUsers() {
                                     buttonLabel="Cancel Registration"
                                     buttonClassName="w-full justify-start px-2 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 bg-transparent border-0 shadow-none font-normal rounded-sm h-auto"
                                   />
+                                  )}
                                 </>
                               ) : (
                                 <DropdownMenuItem disabled className="text-gray-400">

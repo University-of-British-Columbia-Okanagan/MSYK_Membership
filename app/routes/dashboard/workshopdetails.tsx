@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import {
   getWorkshopWithPriceVariations,
   getWorkshopById,
+  getWorkshopSummary,
   checkUserRegistration,
   getUserCompletedPrerequisites,
   cancelUserWorkshopRegistration,
@@ -168,8 +169,11 @@ export async function loader({
     })
   );
 
-  // Replace the occurrences with ones that include capacity info
-  workshop.occurrences = occurrencesWithCapacity;
+  // Replace the occurrences with ones that include capacity info. The page is
+  // public, so other members' registration rows never leave the server.
+  workshop.occurrences = occurrencesWithCapacity.map(
+    ({ userWorkshops: _userWorkshops, ...occ }: any) => occ
+  );
 
   // Store registration info including cancellation status
   let registrations: {
@@ -194,15 +198,18 @@ export async function loader({
 
   if (user) {
     // For each occurrence, check if the user is registered and get the registration time
-    for (const occ of workshop.occurrences) {
-      const regRow = await checkUserRegistration(workshopId, user.id, occ.id);
-      // regRow returns { registered, registeredAt, status }
+    const regRows = await Promise.all(
+      workshop.occurrences.map((occ: any) =>
+        checkUserRegistration(workshopId, user.id, occ.id)
+      )
+    );
+    workshop.occurrences.forEach((occ: any, i: number) => {
       registrations[occ.id] = {
-        registered: regRow.registered,
-        registeredAt: regRow.registeredAt,
-        status: regRow.status,
+        registered: regRows[i].registered,
+        registeredAt: regRows[i].registeredAt,
+        status: regRows[i].status,
       };
-    }
+    });
 
     // Fetch user's completed prerequisites for this workshop
     const completedPrerequisites = await getUserCompletedPrerequisites(
@@ -218,7 +225,7 @@ export async function loader({
             typeof prereq === "object"
               ? (prereq as any).prerequisiteId
               : prereq;
-          const prereqWorkshop = await getWorkshopById(id);
+          const prereqWorkshop = await getWorkshopSummary(id);
 
           // Check if the user has completed this prerequisite
           const isCompleted = completedPrerequisites.includes(id);
@@ -246,7 +253,7 @@ export async function loader({
             typeof prereq === "object"
               ? (prereq as any).prerequisiteId
               : prereq;
-          const prereqWorkshop = await getWorkshopById(id);
+          const prereqWorkshop = await getWorkshopSummary(id);
           return prereqWorkshop
             ? { id, name: prereqWorkshop.name, completed: false }
             : { id, name: `Workshop #${id}`, completed: false };

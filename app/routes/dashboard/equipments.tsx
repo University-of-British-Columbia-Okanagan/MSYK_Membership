@@ -57,7 +57,15 @@ export default function Equipments() {
             Available Equipment
           </h1>
 
-          <div className="flex justify-end items-center mb-6">
+          <div className="flex flex-wrap justify-end items-center gap-2 mb-6">
+            {isAdmin && (
+              <Button
+                variant="outline"
+                onClick={() => navigate("/dashboard/allequipmentbooking")}
+              >
+                All bookings
+              </Button>
+            )}
             {isAdmin && (
               <Button
                 className="bg-indigo-500 hover:bg-indigo-600 text-white px-4 py-2 rounded-md shadow transition"

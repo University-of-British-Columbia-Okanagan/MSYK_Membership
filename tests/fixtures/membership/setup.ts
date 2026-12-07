@@ -19,6 +19,7 @@ const createMembershipDbMock = () => ({
     },
     userMembershipForm: {
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       updateMany: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),

@@ -2,7 +2,7 @@
 
 Jest test suite for the MSYK Membership Management System.
 
-**Current state: 71 suites, 1028 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
+**Current state: 94 suites, 1251 tests, all passing.** Every server module under `app/models/`, `app/services/`, `app/utils/session.server.ts`, and `app/config/` has coverage. That green baseline is what makes a failure meaningful — if the suite goes red after your change, you caused it.
 
 ```bash
 npm test                                      # everything
@@ -86,14 +86,21 @@ tests/
 │   └── access-control.test.ts
 ├── models/                      # app/models/
 │   ├── access.card-log.test.ts      # access_card + accessLog
+│   ├── admin-attendees.test.ts      # admin-recorded attendance: eligible sessions, outcomes, warnings, remove
 │   ├── admin.settings.test.ts
 │   ├── equipment.{basic,booking,cancellation,checkout,settings,slots}.test.ts
+│   ├── equipment.bookings-page.test.ts  # all equipment bookings: date window, cancelled hidden, paging, narrow select
 │   ├── issue.server.test.ts
 │   ├── membership.{server,cron,discount-apply,discount-lifecycle,ownership,resync-impact}.test.ts
+│   ├── membership.plan-delete.test.ts   # a plan anyone has held cannot be deleted
 │   ├── payment.{checkout,gst,membership-gst,quickcheckout,refunds}.test.ts
-│   ├── profile.volunteer.test.ts
-│   ├── user.{payment-method,rolelevel}.test.ts
-│   └── workshop.{basic,cancellation,capacity,move,occurrence-status,registration}.test.ts
+│   ├── profile.{details,volunteer}.test.ts  # details: document flags, never the PDFs
+│   ├── role-level.server.test.ts        # recomputeUserRoleLevel(): save and door-sync on change only
+│   ├── user.{payment-method,rolelevel,access-summary}.test.ts
+│   ├── user.admin-list.test.ts          # Admin Settings users table: no waiver or password, hasWaiver via SQL
+│   ├── workshop.{basic,cancellation,capacity,move,occurrence-status,registration}.test.ts
+│   ├── workshop.registrations-page.test.ts  # all registrations: where clause, paging, sort, pending ids
+│   └── workshop.view-users.test.ts      # the narrow View Users queries, no waiver or password
 ├── services/                    # app/services/
 │   ├── access-control-sync.server.test.ts
 │   ├── brivo.server.test.ts
@@ -114,12 +121,17 @@ tests/
 │   ├── email.membership-discount.test.ts
 │   ├── email.membership-resubscribe.test.ts # the saved date, every cycle
 │   ├── email.minor-registration.test.ts    # the under-18 staff notice
+│   ├── equipment-booking-filters.test.ts  # all equipment bookings URL filters: 14-day default, bad values, round-trip
 │   ├── equipment-booking-rules.test.ts    # level 3 hours, closures, level 4 window
 │   ├── googleCalendar.event-time.test.ts  # RFC 3339 with the -06:00 offset
 │   ├── occurrences.test.ts
+│   ├── orientation-history.test.ts         # per-user orientation sessions, series collapsed, result labels
+│   ├── registration-filters.test.ts        # all registrations URL filters: defaults, bad values, round-trip
 │   ├── registration-restore.test.ts        # re-opening the document gates after a failed submit
+│   ├── role-level-rules.test.ts            # deriveRoleLevel() and what ROLE_LEVEL_USER_SELECT counts
 │   ├── session.register-minor.test.ts      # register() stores the guardian, notifies staff
-│   └── session.server.test.ts
+│   ├── session.server.test.ts
+│   └── workshop-sessions.test.ts           # session grouping, default pick, ?occurrence= resolution, canRecordAttendance()
 ├── setup/                       # jest setup, no tests
 │   ├── dom-stubs.ts                 # ResizeObserver etc. that Radix needs; no-op under node
 │   ├── env.ts                       # blanks EMAIL_DEV_REDIRECT so a developer's .env cannot reroute test mail
@@ -130,6 +142,8 @@ tests/
 │   │   ├── logout.test.ts               # POST signs out everywhere, GET signs nobody out
 │   │   └── register.component.test.tsx  # (jsdom) the age gate, guardian field and post-error restore
 │   ├── api/
+│   │   ├── admin-attendees.test.ts             # admin only, user search, preview/add/remove, safe errors
+│   │   ├── google-calendar.calendars.test.ts   # calendar list, not connected, Google failure
 │   │   ├── payment-membership-changes.test.ts  # upgrade/downgrade/resubscribe act on your own membership
 │   │   ├── paymentprocess.test.ts
 │   │   ├── paymentresubscribe.test.ts
@@ -137,13 +151,20 @@ tests/
 │   └── dashboard/               # route loaders and actions
 │       ├── addequipment.test.ts
 │       ├── addworkshop.test.ts
+│       ├── admindashboard.auth.test.ts       # no getAllRegistrations; still marks the admin's own registrations
+│       ├── adminuserwaiver.test.ts           # admin-only waiver PDF; /dashboard/admin/users redirect
 │       ├── equipmentbooking.rules.test.ts
 │       ├── equipments.auth.test.ts
-│       ├── payment.cutoff.test.ts
+│       ├── memberships.plan-delete.test.ts   # confirmation first, in-use plans explained, non-admins refused
+│       ├── payment.cutoff.test.ts            # also: the payload carries no workshop occurrences
 │       ├── payment.loader-rules.test.ts
 │       ├── paymentsuccess.discount.test.ts
 │       ├── paymentsuccess.verify.test.ts
 │       ├── profile.volunteer-hours.test.ts
+│       ├── userworkshop.test.ts              # View Users: session picker, results, and cancel/move feedback
+│       ├── alluserworkshop.test.ts           # all registrations: URL filters, in-place result, Pass All pending only
+│       ├── allequipmentbooking.test.ts       # all equipment bookings: admin only, filtered page, Enable/Disable
+│       ├── workshopdetails.payload.test.ts   # no other members' registrations on the public page
 │       └── workshopofferagain.auth.test.ts
 ├── fixtures/                    # per-domain mock setup + sample data
 │   ├── equipment/   {setup,equipments,addEquimentForm,getEquipmentSlotsWithStatus}.ts
@@ -166,7 +187,7 @@ Specs mirror the source tree. A file with more than roughly 20 tests is split by
 
 ## Background jobs
 
-Three jobs run for the life of the server process, all started from `entry.server.ts`. Each has its own spec, and the wiring that starts them has one too:
+Three jobs run for the life of the server process, all started from `entry.server.ts`. Each has its own spec, and the wiring that starts them has one too. **Production does not start `entry.server.ts`**: its server-only start script runs the billing job alone, so the role sync and occurrence status jobs do not run there. Code that changes what a role level depends on must call `recomputeUserRoleLevel()` (`models/role-level.server.test.ts`), and a test for it should assert that call rather than lean on the cron:
 
 | Job | Cadence | Started by | Spec |
 |-----|---------|-----------|------|
@@ -177,7 +198,7 @@ Three jobs run for the life of the server process, all started from `entry.serve
 
 Testing them means never waiting on real time:
 
-- **node-cron is mocked as a recorder.** `fixtures/user/setup.ts` and `fixtures/membership/setup.ts` replace `cron.schedule` with a mock that stores `{ expression, handler }`, so a spec asserts the expression and then calls the handler directly. Note the difference between the two fixtures: the membership recorder *invokes* the handler as it registers it (the spec awaits `job.execution`), while the user one does not (the spec calls `job.handler()` itself)
+- **node-cron is mocked as a recorder.** `fixtures/user/setup.ts` and `fixtures/membership/setup.ts` replace `cron.schedule` with a mock that stores `{ expression, handler }`, so a spec asserts the expression and then calls the handler directly. Note the difference between the two fixtures: the membership recorder *invokes* the handler as it registers it (the spec awaits `job.execution`), while the user one does not (the spec calls `job.handler()` itself). The user fixture also mocks `db.$queryRaw`, resolving to `[]`, because `getAllUsersWithVolunteerStatus()` asks it for the users holding a waiver
 - **`setInterval` uses fake timers.** The occurrence job takes no schedule argument, so the spec asserts `setInterval(fn, 1000)` and drives it with `jest.advanceTimersByTime`, counting `db.workshopOccurrence.findMany` calls as passes. `jest.clearAllTimers()` in `afterEach` stops the interval leaking into the next test
 - **Assert the schedule, not just the work.** A job whose handler is correct but whose expression was changed to `0 0 * * *` from `*/15 * * * * *` is still broken
 - **Failure behaviour differs on purpose, so test what each one actually does.** The role-level and membership jobs catch and log, because a throw would kill a job that has to survive until the next tick. `updateWorkshopOccurrenceStatuses()` rethrows
@@ -326,7 +347,8 @@ It charges the member's **active** membership. A member can also hold an `ending
 - **Time-dependent logic uses `jest.useFakeTimers()` + `setSystemTime`.** See `utils/session.server.test.ts` for the 3-hour session expiry boundary
 - **Setting `process.env.TZ` inside a jest worker proves nothing.** The worker's zone is fixed at start, so `business-time.test.ts` and `business-time-equipment.test.ts` run `helpers/business-time*-snapshot.ts` as child processes with a real `TZ` and compare the output. Do the same for any new test whose point is "same answer in every zone"
 - **The business-time guard fails on host-clock date calls in `app/`.** `utils/business-time.guard.test.ts` rejects `toLocale*String()`, `.getHours()`-style getters and setters, `new Date(y, m, d)` and the like. Use the helpers in `app/utils/business-time.ts`; a line that genuinely means the host clock ends with `// host-clock-ok: <reason>`
-- **A fixture that skips a module's side effects can still leak them.** The workshop fixture mocks `stripe-sync.server` because the real sync used to send live requests to the Stripe test account from every workshop suite, logging after the suite had finished
+- **A fixture that skips a module's side effects can still leak them.** The workshop fixture mocks `stripe-sync.server` because the real sync used to send live requests to the Stripe test account from every workshop suite, logging after the suite had finished. It also mocks `access-control-sync.server`, since a result change now recomputes the role level and would otherwise reach the real Brivo sync
+- **Payload tests assert what is absent.** `workshop.view-users`, `user.access-summary`, `user.admin-list`, `profile.details`, `workshopdetails.payload` and `payment.cutoff` check that a `select` or loader result never carries a waiver, a password hash or another member's registrations. When you narrow a query, assert the field is gone, not only that the page still has what it needs
 - **`resetSessionMocks()` resets every `db` mock**, because `clearAllMocks` keeps implementations and a fake user row would otherwise leak between session tests
 
 ---
